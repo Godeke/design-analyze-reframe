@@ -178,6 +178,40 @@ def _min_total_n(req: PowerRequest) -> int:
     return total_n
 
 
+def _clamp_prob(val: float, fallback: float) -> float:
+    """Clamp probability to [0, 1], replacing non-finite values with a safe fallback."""
+    if not math.isfinite(val):
+        val = fallback
+    return min(max(val, 0.0), 1.0)
+
+
+def _t_power(crit: float, df: float, ncp: float, two_sided: bool) -> float:
+    """Numerically stable exact power for central/noncentral t-tests.
+
+    For two-sided tests with ncp > 0, uses the exact identity T_df(ncp)^2 ~ F(1, df, ncp^2),
+    avoiding SciPy's Boost nct.cdf(-crit, df, ncp) underflow NaN at large df and ncp.
+    """
+    ncp = abs(ncp)
+    if ncp == 0.0:
+        base = float(stats.t.sf(crit, df))
+        return min(max(2.0 * base if two_sided else base, 0.0), 1.0)
+
+    if two_sided:
+        pwr = float(stats.ncf.sf(crit * crit, 1.0, df, ncp * ncp))
+        if math.isfinite(pwr):
+            return min(max(pwr, 0.0), 1.0)
+        upper = float(stats.nct.sf(crit, df, ncp))
+        lower = float(stats.nct.cdf(-crit, df, ncp))
+        if not math.isfinite(lower):
+            lower = 0.0
+        fallback = float(stats.norm.sf(crit - ncp) + stats.norm.cdf(-crit - ncp))
+        return _clamp_prob(upper + lower, fallback)
+
+    pwr = float(stats.nct.sf(crit, df, ncp))
+    fallback = float(stats.norm.sf(crit - ncp))
+    return _clamp_prob(pwr, fallback)
+
+
 def evaluate_power(
     req: PowerRequest,
     effect_size: float,
@@ -198,14 +232,10 @@ def evaluate_power(
         df = float(n1 + n2 - 2)
         n_eff = (n1 * n2) / (n1 + n2)
         ncp = abs(effect_size) * math.sqrt(n_eff)
-        if two_sided:
-            crit = float(stats.t.ppf(1.0 - alpha / 2.0, df))
-            pwr = float(stats.nct.sf(crit, df, ncp) + stats.nct.cdf(-crit, df, ncp))
-        else:
-            crit = float(stats.t.ppf(1.0 - alpha, df))
-            pwr = float(stats.nct.sf(crit, df, ncp))
+        crit = float(stats.t.ppf(1.0 - alpha / 2.0, df) if two_sided else stats.t.ppf(1.0 - alpha, df))
+        pwr = _t_power(crit, df, ncp, two_sided)
         return EvalStats(
-            power=min(max(pwr, 0.0), 1.0),
+            power=pwr,
             total_n=total_n,
             group_sizes=[n1, n2],
             df_label=f"df = {int(df)}",
@@ -220,14 +250,10 @@ def evaluate_power(
             raise ValueError("total_n must be at least 2 for paired/one-sample t-test.")
         df = float(total_n - 1)
         ncp = abs(effect_size) * math.sqrt(total_n)
-        if two_sided:
-            crit = float(stats.t.ppf(1.0 - alpha / 2.0, df))
-            pwr = float(stats.nct.sf(crit, df, ncp) + stats.nct.cdf(-crit, df, ncp))
-        else:
-            crit = float(stats.t.ppf(1.0 - alpha, df))
-            pwr = float(stats.nct.sf(crit, df, ncp))
+        crit = float(stats.t.ppf(1.0 - alpha / 2.0, df) if two_sided else stats.t.ppf(1.0 - alpha, df))
+        pwr = _t_power(crit, df, ncp, two_sided)
         return EvalStats(
-            power=min(max(pwr, 0.0), 1.0),
+            power=pwr,
             total_n=total_n,
             group_sizes=None,
             df_label=f"df = {int(df)}",

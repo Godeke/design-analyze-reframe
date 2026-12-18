@@ -352,3 +352,41 @@ def test_effect_size_converters():
     )
     assert w.value == pytest.approx(0.3, abs=1e-4)
     assert w.extra["df"] == 2
+
+
+@pytest.mark.parametrize(
+    "family,es",
+    [
+        (TestFamily.T_INDEPENDENT, 0.20),
+        (TestFamily.T_PAIRED, 0.20),
+        (TestFamily.T_ONE_SAMPLE, 0.20),
+        (TestFamily.ANOVA_ONE_WAY, 0.10),
+        (TestFamily.ANOVA_FACTORIAL, 0.10),
+        (TestFamily.ANOVA_RM_WITHIN, 0.10),
+        (TestFamily.CORRELATION_PEARSON, 0.10),
+        (TestFamily.REGRESSION_LINEAR, 0.02),
+        (TestFamily.PROPORTIONS_TWO, 0.20),
+        (TestFamily.CHI_SQUARE, 0.10),
+    ],
+)
+def test_power_curves_are_finite_and_monotone_for_small_effects(family: TestFamily, es: float):
+    """Regression test: large-N benchmark curves (e.g. d=0.8 at N=1400) must never drop or NaN."""
+    res = run_power_analysis(
+        PowerRequest(
+            test_family=family,
+            mode=CalculationMode.A_PRIORI,
+            effect_size=es,
+            target_power=0.80,
+            include_curve=True,
+            include_sensitivity_table=False,
+        )
+    )
+    assert len(res.curves) >= 3
+    for series in res.curves:
+        assert len(series.points) >= 10
+        powers = [pt.power for pt in series.points]
+        for prev, curr in zip(powers, powers[1:]):
+            assert math.isfinite(curr)
+            assert 0.0 <= curr <= 1.0
+            assert curr >= prev - 1e-4, f"Non-monotone curve {series.label} in {family}: {prev} -> {curr}"
+
