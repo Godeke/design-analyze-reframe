@@ -23,10 +23,11 @@ def test_families_endpoint():
     resp = client.get("/api/design/families")
     assert resp.status_code == 200
     data = resp.json()
-    assert len(data) == 10
+    assert len(data) == 11
     ids = {item["id"] for item in data}
     assert "t_independent" in ids
     assert "anova_rm_within" in ids
+    assert "correlation_spearman" in ids
     assert "chi_square" in ids
 
 

@@ -14,11 +14,12 @@ A local-first, hosted-ready academic research workbench built with a **Python (F
   - **A priori:** Required total and per-group sample size (`N`), plus optional anticipated attrition/dropout recruitment inflation.
   - **Sensitivity:** Minimum detectable effect size for a fixed `N` and target power.
   - **Post-hoc:** Achieved power for an observed `N` and effect size (with methodological guidance).
-- **10 Statistical Test Families:**
+- **11 Statistical Test Families:**
   - Independent-samples *t*-test (equal & unequal allocation), paired-samples *t*-test, one-sample *t*-test
   - One-way fixed-effects ANOVA, factorial ANOVA (main effects & interactions), repeated-measures ANOVA (within-factors with nonsphericity $\varepsilon$)
   - Pearson correlation (*r*), multiple linear regression (overall $R^2$ and incremental $\Delta R^2$)
   - Two independent proportions (*z*-test / Cohen's *h*), $\chi^2$ goodness-of-fit and contingency tables
+  - **Non-Parametric:** Spearman's rank correlation ($\rho_s$, Bonett & Wright, 2000)
 - **Built-In Effect-Size Converters:** Convert raw means/SDs, partial $\eta^2$, $R^2$/$\Delta R^2$, proportions, or Cramér's *V* directly into standardized effect sizes.
 - **Academic Exports:** Interactive SVG curves with hover inspection, downloadable publication-grade SVG & 300-DPI PNG figures, one-click rich APA table copy for Word/Google Docs, Markdown, LaTeX (`booktabs` + `threeparttable`), and standalone HTML/LaTeX/Markdown reports.
 

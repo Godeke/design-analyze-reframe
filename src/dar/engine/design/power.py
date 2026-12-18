@@ -87,6 +87,13 @@ FAMILY_META: dict[TestFamily, FamilyMeta] = {
         supports_tails=True,
         benchmarks={"Small": 0.10, "Medium": 0.30, "Large": 0.50},
     ),
+    TestFamily.CORRELATION_SPEARMAN: FamilyMeta(
+        label="Spearman's Rank Correlation (ρ_s)",
+        metric_name="Spearman's ρ_s",
+        symbol="ρ_s",
+        supports_tails=True,
+        benchmarks={"Small": 0.10, "Medium": 0.30, "Large": 0.50},
+    ),
     TestFamily.REGRESSION_LINEAR: FamilyMeta(
         label="Multiple Linear Regression (Fixed Model F-Test)",
         metric_name="Cohen's f²",
@@ -164,7 +171,7 @@ def _min_unit(req: PowerRequest) -> int:
         return 2
     if fam == TestFamily.ANOVA_FACTORIAL:
         return req.num_groups + 1
-    if fam == TestFamily.CORRELATION_PEARSON:
+    if fam in (TestFamily.CORRELATION_PEARSON, TestFamily.CORRELATION_SPEARMAN):
         return 4
     if fam == TestFamily.REGRESSION_LINEAR:
         return req.num_predictors + 2
@@ -363,6 +370,34 @@ def evaluate_power(
             ncp=z_r / se,
         )
 
+    if fam == TestFamily.CORRELATION_SPEARMAN:
+        if total_n < 4:
+            raise ValueError("total_n must be at least 4 for Spearman rank correlation power.")
+        rho = abs(effect_size)
+        if not (0.0 < rho < 1.0):
+            raise ValueError("Spearman ρ_s must be strictly between 0 and 1.")
+        df = float(total_n - 2)
+        z_alpha = float(stats.norm.ppf(1.0 - alpha / 2.0) if two_sided else stats.norm.ppf(1.0 - alpha))
+        r_crit = math.tanh(z_alpha / math.sqrt(total_n - 3))
+        z_rho = math.atanh(rho)
+        # Bonett & Wright (2000) Fisher-z variance for Spearman's rank correlation
+        se = math.sqrt((1.0 + 0.5 * (rho**2)) / (total_n - 3))
+        ncp = z_rho / se
+        if two_sided:
+            pwr = float(stats.norm.sf(z_alpha - ncp) + stats.norm.cdf(-z_alpha - ncp))
+        else:
+            pwr = float(stats.norm.sf(z_alpha - ncp))
+        return EvalStats(
+            power=_clamp_prob(pwr, 0.0),
+            total_n=total_n,
+            group_sizes=None,
+            df_label=f"df = {int(df)}",
+            df_values=[df],
+            critical_value=r_crit,
+            critical_value_symbol="ρ_s",
+            ncp=ncp,
+        )
+
     if fam == TestFamily.REGRESSION_LINEAR:
         p = req.num_predictors
         u = req.tested_predictors or p
@@ -480,10 +515,10 @@ def solve_sensitivity(req: PowerRequest, total_n: int, target_power: float) -> t
         return evaluate_power(req, es, total_n).power - target_power
 
     lo = 1e-6
-    if req.test_family == TestFamily.CORRELATION_PEARSON:
+    if req.test_family in (TestFamily.CORRELATION_PEARSON, TestFamily.CORRELATION_SPEARMAN):
         hi = 1.0 - 1e-6
         if objective(hi) < 0:
-            raise ValueError("Sample size is too small to reach target power even as r -> 1.")
+            raise ValueError("Sample size is too small to reach target power even as correlation -> 1.")
     else:
         hi = 1.0
         while objective(hi) < 0:
@@ -645,6 +680,13 @@ def run_power_analysis(req: PowerRequest) -> PowerResult:
         notes.append(
             "Uses the G*Power 3.1 default within-factors specification: "
             "λ = f² · [m / (1 - ρ)] · N · ε with df₁ = (m - 1)ε and df₂ = (N - g)(m - 1)ε."
+        )
+
+    if req.test_family == TestFamily.CORRELATION_SPEARMAN:
+        notes.append(
+            "Uses the Bonett & Wright (2000) Fisher-z rank-correlation approximation "
+            "with SE = √((1 + ρ_s² / 2) / (N − 3)), reflecting the ~95% Pitman asymptotic "
+            "relative efficiency of Spearman ranks relative to Pearson's r under bivariate normality."
         )
 
     params_used: dict[str, Any] = {

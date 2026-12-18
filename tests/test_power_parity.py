@@ -186,6 +186,44 @@ class TestGPowerAndRParity:
         assert res.total_n in (84, 85)
         assert res.achieved_power >= 0.80
 
+    def test_spearman_rank_correlation(self):
+        # Bonett & Wright (2000) / Pitman ARE (~95.5% vs Pearson): rho_s=0.30, two-tailed, 0.80 -> N=89-90
+        pearson = run_power_analysis(
+            PowerRequest(
+                test_family=TestFamily.CORRELATION_PEARSON,
+                effect_size=0.30,
+                target_power=0.80,
+                include_curve=False,
+                include_sensitivity_table=False,
+            )
+        )
+        spearman = run_power_analysis(
+            PowerRequest(
+                test_family=TestFamily.CORRELATION_SPEARMAN,
+                effect_size=0.30,
+                target_power=0.80,
+                include_curve=False,
+                include_sensitivity_table=False,
+            )
+        )
+        assert spearman.total_n in (89, 90)
+        assert spearman.total_n > pearson.total_n
+        assert spearman.achieved_power >= 0.80
+
+        # One-tailed should require fewer participants than two-tailed
+        one_tailed = run_power_analysis(
+            PowerRequest(
+                test_family=TestFamily.CORRELATION_SPEARMAN,
+                tails=TailType.ONE_SIDED,
+                effect_size=0.30,
+                target_power=0.80,
+                include_curve=False,
+                include_sensitivity_table=False,
+            )
+        )
+        assert one_tailed.total_n < spearman.total_n
+        assert one_tailed.achieved_power >= 0.80
+
     def test_multiple_linear_regression(self):
         # G*Power 3.1: R^2 deviation from zero, f^2=0.15, alpha=0.05, power=0.80, p=3 -> N=77
         res = run_power_analysis(
@@ -268,6 +306,7 @@ class TestGPowerAndRParity:
         (TestFamily.ANOVA_FACTORIAL, 0.25),
         (TestFamily.ANOVA_RM_WITHIN, 0.25),
         (TestFamily.CORRELATION_PEARSON, 0.30),
+        (TestFamily.CORRELATION_SPEARMAN, 0.30),
         (TestFamily.REGRESSION_LINEAR, 0.15),
         (TestFamily.PROPORTIONS_TWO, 0.40),
         (TestFamily.CHI_SQUARE, 0.30),
@@ -364,6 +403,7 @@ def test_effect_size_converters():
         (TestFamily.ANOVA_FACTORIAL, 0.10),
         (TestFamily.ANOVA_RM_WITHIN, 0.10),
         (TestFamily.CORRELATION_PEARSON, 0.10),
+        (TestFamily.CORRELATION_SPEARMAN, 0.10),
         (TestFamily.REGRESSION_LINEAR, 0.02),
         (TestFamily.PROPORTIONS_TWO, 0.20),
         (TestFamily.CHI_SQUARE, 0.10),

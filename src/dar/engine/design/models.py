@@ -20,6 +20,7 @@ class TestFamily(str, Enum):
     ANOVA_FACTORIAL = "anova_factorial"
     ANOVA_RM_WITHIN = "anova_rm_within"
     CORRELATION_PEARSON = "correlation_pearson"
+    CORRELATION_SPEARMAN = "correlation_spearman"
     REGRESSION_LINEAR = "regression_linear"
     PROPORTIONS_TWO = "proportions_two"
     CHI_SQUARE = "chi_square"
@@ -151,9 +152,9 @@ class PowerRequest(BaseModel):
             if self.target_power is None:
                 raise ValueError("target_power is required for sensitivity mode.")
 
-        if self.test_family == TestFamily.CORRELATION_PEARSON and self.effect_size is not None:
+        if self.test_family in (TestFamily.CORRELATION_PEARSON, TestFamily.CORRELATION_SPEARMAN) and self.effect_size is not None:
             if not (0.0 < self.effect_size < 1.0):
-                raise ValueError("Pearson r effect_size must be strictly between 0 and 1.")
+                raise ValueError("Correlation effect_size must be strictly between 0 and 1.")
 
         if self.test_family == TestFamily.ANOVA_ONE_WAY and self.num_groups < 2:
             raise ValueError("One-way ANOVA requires at least 2 groups.")

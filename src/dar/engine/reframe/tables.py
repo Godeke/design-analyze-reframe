@@ -35,6 +35,7 @@ def _latex_escape(text: str) -> str:
         "f²": r"$f^2$",
         "η²": r"$\eta^2$",
         "ε": r"$\varepsilon$",
+        "ρ_s": r"$\rho_s$",
         "ρ": r"$\rho$",
         "−": "-",
     }

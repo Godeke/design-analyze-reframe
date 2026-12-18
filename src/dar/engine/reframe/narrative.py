@@ -45,7 +45,12 @@ def generate_methods_narrative(result: PowerResult) -> str:
     if result.tails is not None:
         tails_prefix = "two-tailed " if result.tails.value == "two_sided" else "one-tailed "
 
-    test_phrase = f"{tails_prefix}{result.test_label.lower()}{_design_detail_clause(result)}"
+    test_name = result.test_label
+    for lower_prefix in ("Independent-Samples", "Paired-Samples", "One-Sample", "One-Way", "Factorial", "Repeated-Measures", "Multiple", "Two", "Chi-Square"):
+        if test_name.startswith(lower_prefix):
+            test_name = lower_prefix.lower() + test_name[len(lower_prefix):]
+            break
+    test_phrase = f"{tails_prefix}{test_name}{_design_detail_clause(result)}"
     alpha_str = _fmt_prob_apa(result.alpha, digits=3 if result.alpha < 0.01 else 2)
     es_str = f"{result.effect_size_symbol} = {result.effect_size:.2f}"
     if result.effect_size < 0.10:

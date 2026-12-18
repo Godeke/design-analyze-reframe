@@ -20,6 +20,7 @@ const DEFAULT_CONVERSION_FOR_FAMILY = {
   proportions_two: "proportions_to_h",
   chi_square: "cramers_v_to_w",
   correlation_pearson: "means_independent",
+  correlation_spearman: "means_independent",
 };
 
 const CONVERTER_SCHEMAS = {
