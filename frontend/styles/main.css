@@ -655,6 +655,11 @@ input[type="range"] {
   overflow-x: auto;
 }
 
+.apa-preview td:not(:first-child),
+.apa-preview th:not(:first-child) {
+  white-space: nowrap;
+}
+
 .code-block {
   margin: 0;
   padding: 14px;
@@ -819,8 +824,12 @@ input[type="range"] {
 
 .inspector-grid {
   display: grid;
-  grid-template-columns: 1fr 1.2fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
   gap: 16px;
+}
+
+.inspector-grid > div {
+  min-width: 0;
 }
 
 @media (max-width: 980px) {

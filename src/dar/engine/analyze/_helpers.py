@@ -173,7 +173,7 @@ def build_treatment_rhs(
 def clean_term_name(raw: str) -> str:
     """Prettify Patsy Q("col") and C(Q("col"), Sum)[S.Level] labels for APA tables."""
     s = raw
-    s = s.replace('C(Q("', "").replace('"), Sum)', "").replace('")', "")
+    s = s.replace('C(Q("', "").replace('"), Sum)', "").replace('"))', "").replace('")', "")
     s = s.replace('Q("', "")
     s = s.replace("[T.", " [").replace("[S.", " [")
     return s
