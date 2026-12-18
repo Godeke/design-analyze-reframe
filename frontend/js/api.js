@@ -1,4 +1,4 @@
-/** Thin Fetch API client for Design–Analyze–Reframe backend. */
+/** Thin Fetch API client for Design–Analyze–Review backend. */
 
 async function handleJson(resp) {
   const data = await resp.json().catch(() => ({}));
@@ -45,7 +45,7 @@ export async function fetchAnalyzeStatus() {
 }
 
 export async function fetchPowerCurveSvgText(payload) {
-  const resp = await fetch("/api/reframe/power-curve?format=svg", {
+  const resp = await fetch("/api/review/power-curve?format=svg", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -57,7 +57,7 @@ export async function fetchPowerCurveSvgText(payload) {
 }
 
 export async function downloadPowerCurve(payload, fmt = "svg", dpi = 300) {
-  const resp = await fetch(`/api/reframe/power-curve?format=${fmt}&dpi=${dpi}`, {
+  const resp = await fetch(`/api/review/power-curve?format=${fmt}&dpi=${dpi}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -70,7 +70,7 @@ export async function downloadPowerCurve(payload, fmt = "svg", dpi = 300) {
 }
 
 export async function downloadApaReport(payload, fmt = "html") {
-  const resp = await fetch(`/api/reframe/apa-report?format=${fmt}`, {
+  const resp = await fetch(`/api/review/apa-report?format=${fmt}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),

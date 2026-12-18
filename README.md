@@ -1,10 +1,10 @@
-# Design · Analyze · Reframe (`dar`)
+# Design · Analyze · Review (`dar`)
 
 A local-first, hosted-ready academic research workbench built with a **Python (FastAPI + SciPy + Matplotlib)** statistical backend and a zero-build **Vanilla JS (HTML/CSS/ES Modules)** frontend.
 
 - **Design (v1 — Implemented):** Exact power & sample size analysis aligned with G\*Power 3.1 and R `pwr`, with effect-size converters and attrition adjustment.
 - **Analyze (Phase 2 — Planned):** SPSS-style statistical analysis suite with CSV/Excel/`.sav` import, assumption checks, parametric & non-parametric tests, regression, reliability, and post-hoc comparisons.
-- **Reframe (v1 — Implemented for Design):** Publication-ready vector SVG and 300-DPI PNG figures, APA 7th-edition tables (rich HTML for Word/Google Docs, Markdown, and LaTeX `booktabs`), and draft APA Methods paragraphs.
+- **Review (v1 — Implemented for Design):** Publication-ready vector SVG and 300-DPI PNG figures, APA 7th-edition tables (rich HTML for Word/Google Docs, Markdown, and LaTeX `booktabs`), and draft APA Methods paragraphs.
 
 ---
 
@@ -63,20 +63,20 @@ pytest -v
 ## Project Layout
 
 ```text
-design-analyze-reframe/
+design-analyze-review/
 ├── pyproject.toml
 ├── src/dar/
 │   ├── main.py                     # FastAPI app, static mount & `dar` CLI
 │   ├── api/
 │   │   ├── routes_design.py        # Power, families & effect-size converter API
 │   │   ├── routes_analyze.py       # Phase 2 roadmap placeholder
-│   │   └── routes_reframe.py       # SVG/PNG curve & APA HTML/LaTeX/MD exports
+│   │   └── routes_review.py        # SVG/PNG curve & APA HTML/LaTeX/MD exports
 │   └── engine/                     # Pure Python (zero web/UI dependencies)
 │       ├── design/
 │       │   ├── models.py           # Typed Pydantic schemas
 │       │   └── power.py            # Exact noncentral distribution solvers
 │       ├── analyze/                # Phase 2 SPSS-style stats engine
-│       └── reframe/
+│       └── review/
 │           ├── charts.py           # Publication-grade Matplotlib renderer
 │           ├── tables.py           # APA HTML / Markdown / LaTeX formatters
 │           └── narrative.py        # APA 7th-ed draft Methods generator
@@ -90,5 +90,5 @@ design-analyze-reframe/
 │       └── views/power.js
 └── tests/
     ├── test_power_parity.py
-    └── test_api_and_reframe.py
+    └── test_api_and_review.py
 ```

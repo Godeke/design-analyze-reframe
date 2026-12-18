@@ -1,4 +1,4 @@
-"""API integration tests covering Design, Analyze, Reframe, and static frontend serving."""
+"""API integration tests covering Design, Analyze, Review, and static frontend serving."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ def test_health_and_frontend_root():
 
     index = client.get("/")
     assert index.status_code == 200
-    assert "Design · Analyze · Reframe" in index.text
+    assert "Design · Analyze · Review" in index.text
 
 
 def test_families_endpoint():
@@ -31,7 +31,7 @@ def test_families_endpoint():
     assert "chi_square" in ids
 
 
-def test_power_bundle_and_reframe_exports():
+def test_power_bundle_and_review_exports():
     payload = {
         "test_family": "anova_one_way",
         "mode": "a_priori",
@@ -53,20 +53,20 @@ def test_power_bundle_and_reframe_exports():
     assert len(body["result"]["sensitivity_table"]) >= 3
 
     # Vector SVG export
-    svg_resp = client.post("/api/reframe/power-curve?format=svg", json=payload)
+    svg_resp = client.post("/api/review/power-curve?format=svg", json=payload)
     assert svg_resp.status_code == 200
     assert svg_resp.headers["content-type"].startswith("image/svg+xml")
     assert "<svg" in svg_resp.text
 
     # 300-DPI PNG export
-    png_resp = client.post("/api/reframe/power-curve?format=png&dpi=300", json=payload)
+    png_resp = client.post("/api/review/power-curve?format=png&dpi=300", json=payload)
     assert png_resp.status_code == 200
     assert png_resp.headers["content-type"] == "image/png"
     assert png_resp.content[:8] == b"\x89PNG\r\n\x1a\n"
 
     # APA reports (HTML, LaTeX, Markdown)
     for fmt, marker in (("html", "<!DOCTYPE html>"), ("tex", "\\begin{table}"), ("md", "# Power & Sample Size")):
-        rep = client.post(f"/api/reframe/apa-report?format={fmt}", json=payload)
+        rep = client.post(f"/api/review/apa-report?format={fmt}", json=payload)
         assert rep.status_code == 200
         assert marker in rep.text
 

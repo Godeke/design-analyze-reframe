@@ -1,4 +1,4 @@
-/** Top-level pillar navigation & Reframe studio synchronization. */
+/** Top-level pillar navigation & Review studio synchronization. */
 
 import {
   downloadApaReport,
@@ -12,9 +12,9 @@ import { initPowerWorkbench } from "./views/power.js";
 let latestPayload = null;
 let latestBundle = null;
 
-async function refreshReframePreview() {
+async function refreshReviewPreview() {
   if (!latestPayload || !latestBundle) return;
-  const svgBox = document.getElementById("reframe-svg-preview");
+  const svgBox = document.getElementById("review-svg-preview");
   svgBox.innerHTML = '<p class="muted">Rendering publication SVG…</p>';
   try {
     const svgMarkup = await fetchPowerCurveSvgText(latestPayload);
@@ -22,8 +22,8 @@ async function refreshReframePreview() {
   } catch (err) {
     svgBox.innerHTML = `<p class="alert alert-error">${err.message}</p>`;
   }
-  document.getElementById("reframe-narrative-preview").textContent = latestBundle.narrative;
-  document.getElementById("reframe-table-preview").innerHTML = latestBundle.tables.html;
+  document.getElementById("review-narrative-preview").textContent = latestBundle.narrative;
+  document.getElementById("review-table-preview").innerHTML = latestBundle.tables.html;
 }
 
 function setupPillarTabs() {
@@ -31,7 +31,7 @@ function setupPillarTabs() {
   const views = {
     design: document.getElementById("pillar-design"),
     analyze: document.getElementById("pillar-analyze"),
-    reframe: document.getElementById("pillar-reframe"),
+    review: document.getElementById("pillar-review"),
   };
 
   tabs.forEach((tab) => {
@@ -42,8 +42,8 @@ function setupPillarTabs() {
       Object.entries(views).forEach(([key, el]) => {
         el.classList.toggle("active", key === target);
       });
-      if (target === "reframe") {
-        refreshReframePreview();
+      if (target === "review") {
+        refreshReviewPreview();
       }
     });
   });
@@ -75,21 +75,21 @@ async function bootstrap() {
     // Non-blocking
   }
 
-  // Wire Reframe export studio buttons
-  document.getElementById("reframe-refresh-svg").addEventListener("click", refreshReframePreview);
-  document.getElementById("reframe-dl-svg").addEventListener("click", () => {
+  // Wire Review export studio buttons
+  document.getElementById("review-refresh-svg").addEventListener("click", refreshReviewPreview);
+  document.getElementById("review-dl-svg").addEventListener("click", () => {
     if (latestPayload) downloadPowerCurve(latestPayload, "svg");
   });
-  document.getElementById("reframe-dl-png").addEventListener("click", () => {
+  document.getElementById("review-dl-png").addEventListener("click", () => {
     if (latestPayload) downloadPowerCurve(latestPayload, "png", 300);
   });
-  document.getElementById("reframe-dl-html").addEventListener("click", () => {
+  document.getElementById("review-dl-html").addEventListener("click", () => {
     if (latestPayload) downloadApaReport(latestPayload, "html");
   });
-  document.getElementById("reframe-dl-tex").addEventListener("click", () => {
+  document.getElementById("review-dl-tex").addEventListener("click", () => {
     if (latestPayload) downloadApaReport(latestPayload, "tex");
   });
-  document.getElementById("reframe-dl-md").addEventListener("click", () => {
+  document.getElementById("review-dl-md").addEventListener("click", () => {
     if (latestPayload) downloadApaReport(latestPayload, "md");
   });
 

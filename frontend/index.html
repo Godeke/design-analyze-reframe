@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Design · Analyze · Reframe — Research Workbench</title>
+  <title>Design · Analyze · Review — Research Workbench</title>
   <link rel="stylesheet" href="/static/styles/main.css" />
 </head>
 <body>
@@ -12,7 +12,7 @@
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">DAR</span>
         <div>
-          <h1 class="brand-title">Design · Analyze · Reframe</h1>
+          <h1 class="brand-title">Design · Analyze · Review</h1>
           <p class="brand-subtitle">Local-First Academic Research Workbench</p>
         </div>
       </div>
@@ -25,8 +25,8 @@
           <span class="pillar-num">2</span> Analyze
           <span class="badge-muted">Phase 2</span>
         </button>
-        <button class="pillar-tab" data-pillar="reframe" type="button">
-          <span class="pillar-num">3</span> Reframe
+        <button class="pillar-tab" data-pillar="review" type="button">
+          <span class="pillar-num">3</span> Review
         </button>
       </nav>
 
@@ -314,35 +314,35 @@
         <p class="muted">
           The statistical analysis workspace will import CSV, Excel, and native SPSS <code>.sav</code> files
           (preserving variable and value labels) and connect seamlessly to both Design (post-hoc &amp; sensitivity power)
-          and Reframe (APA tables &amp; publication figures).
+          and Review (APA tables &amp; publication figures).
         </p>
         <ul id="analyze-roadmap-list" class="roadmap-list"></ul>
       </div>
     </section>
 
-    <!-- ==================== PILLAR 3: REFRAME ==================== -->
-    <section id="pillar-reframe" class="pillar-view">
+    <!-- ==================== PILLAR 3: REVIEW ==================== -->
+    <section id="pillar-review" class="pillar-view">
       <div class="section-header">
         <div>
-          <h2>Reframe: Academic Export Studio</h2>
+          <h2>Review: Academic Export Studio</h2>
           <p class="muted">Live publication-grade Matplotlib vector preview and manuscript export bundles synced from your current analysis.</p>
         </div>
         <div class="btn-group">
-          <button type="button" class="btn btn-primary btn-sm" id="reframe-dl-svg">Download Vector SVG</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="reframe-dl-png">Download 300-DPI PNG</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="reframe-dl-html">Download APA HTML</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="reframe-dl-tex">Download LaTeX (.tex)</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="reframe-dl-md">Download Markdown</button>
+          <button type="button" class="btn btn-primary btn-sm" id="review-dl-svg">Download Vector SVG</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="review-dl-png">Download 300-DPI PNG</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="review-dl-html">Download APA HTML</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="review-dl-tex">Download LaTeX (.tex)</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="review-dl-md">Download Markdown</button>
         </div>
       </div>
 
-      <div class="reframe-grid">
+      <div class="review-grid">
         <div class="card">
           <div class="card-header">
             <h3>Publication Figure Preview (Matplotlib SVG)</h3>
-            <button type="button" class="btn btn-ghost btn-sm" id="reframe-refresh-svg">Refresh Preview</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="review-refresh-svg">Refresh Preview</button>
           </div>
-          <div id="reframe-svg-preview" class="svg-preview-box">
+          <div id="review-svg-preview" class="svg-preview-box">
             <p class="muted">Run a calculation in Design to preview the publication figure here.</p>
           </div>
         </div>
@@ -352,8 +352,8 @@
             <h3>Manuscript Bundle Preview</h3>
           </div>
           <p class="muted small">Draft Methods Paragraph</p>
-          <blockquote class="narrative-box" id="reframe-narrative-preview"></blockquote>
-          <div class="apa-preview" id="reframe-table-preview"></div>
+          <blockquote class="narrative-box" id="review-narrative-preview"></blockquote>
+          <div class="apa-preview" id="review-table-preview"></div>
         </div>
       </div>
     </section>

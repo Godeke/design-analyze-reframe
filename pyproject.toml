@@ -3,9 +3,9 @@ requires = ["setuptools>=69.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "design-analyze-reframe"
+name = "design-analyze-review"
 version = "0.1.0"
-description = "Local-first academic research suite: Design (power & sample size), Analyze (SPSS-style statistics), and Reframe (publication-ready graphics and tables)."
+description = "Local-first academic research suite: Design (power & sample size), Analyze (SPSS-style statistics), and Review (publication-ready graphics and tables)."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

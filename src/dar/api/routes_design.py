@@ -12,8 +12,8 @@ from dar.engine.design.models import (
     PowerResult,
 )
 from dar.engine.design.power import FAMILY_META, convert_effect_size, run_power_analysis
-from dar.engine.reframe.narrative import generate_methods_narrative
-from dar.engine.reframe.tables import render_apa_tables
+from dar.engine.review.narrative import generate_methods_narrative
+from dar.engine.review.tables import render_apa_tables
 
 router = APIRouter(prefix="/api/design", tags=["Design"])
 
