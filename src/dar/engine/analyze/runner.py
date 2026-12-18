@@ -15,6 +15,13 @@ from dar.engine.analyze.glm_general import (
     run_robust_lm,
     run_wls,
 )
+from dar.engine.analyze.glm_generalized import (
+    run_gee,
+    run_glm,
+    run_multinomial_logit,
+    run_ordinal_reg,
+    run_zero_inflated,
+)
 from dar.engine.analyze.models import AnalysisResult, AnalyzeRequest
 from dar.engine.analyze.standard import (
     run_chi_square,
@@ -51,6 +58,12 @@ HANDLERS: dict[str, Handler] = {
     "robust_lm": run_robust_lm,
     "quantile_reg": run_quantile_reg,
     "wls": run_wls,
+    # M4 Generalized Linear & Esoteric Models
+    "glm": run_glm,
+    "ordinal_reg": run_ordinal_reg,
+    "multinomial_logit": run_multinomial_logit,
+    "zero_inflated": run_zero_inflated,
+    "gee": run_gee,
 }
 
 ANALYSIS_CATALOG: list[dict[str, Any]] = [
@@ -73,6 +86,12 @@ ANALYSIS_CATALOG: list[dict[str, Any]] = [
     {"id": "robust_lm", "label": "Robust Linear Regression (RLM: Huber / Tukey)", "group": "General Linear Models"},
     {"id": "quantile_reg", "label": "Quantile Regression (QuantReg)", "group": "General Linear Models"},
     {"id": "wls", "label": "Weighted / Feasible Generalized Least Squares (WLS)", "group": "General Linear Models"},
+    # Generalized Linear & Esoteric Models
+    {"id": "glm", "label": "GLM Matrix (Binomial, Poisson, NB, Gamma, Inv. Gaussian, Tweedie)", "group": "Generalized & Esoteric Models"},
+    {"id": "ordinal_reg", "label": "Ordinal Logistic / Probit Regression (Likert)", "group": "Generalized & Esoteric Models"},
+    {"id": "multinomial_logit", "label": "Multinomial Logistic Regression (MNLogit)", "group": "Generalized & Esoteric Models"},
+    {"id": "zero_inflated", "label": "Zero-Inflated Count Model (ZIP / ZINB)", "group": "Generalized & Esoteric Models"},
+    {"id": "gee", "label": "Generalized Estimating Equations (GEE: Clustered / Panel)", "group": "Generalized & Esoteric Models"},
 ]
 
 

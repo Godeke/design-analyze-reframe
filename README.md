@@ -2,9 +2,9 @@
 
 A local-first, hosted-ready academic research workbench built with a **Python (FastAPI + SciPy + Matplotlib)** statistical backend and a zero-build **Vanilla JS (HTML/CSS/ES Modules)** frontend.
 
-- **Design (v1 — Implemented):** Exact power & sample size analysis aligned with G\*Power 3.1 and R `pwr`, with effect-size converters and attrition adjustment.
-- **Analyze (Phase 2 — Planned):** SPSS-style statistical analysis suite with CSV/Excel/`.sav` import, assumption checks, parametric & non-parametric tests, regression, reliability, and post-hoc comparisons.
-- **Review (v1 — Implemented for Design):** Publication-ready vector SVG and 300-DPI PNG figures, APA 7th-edition tables (rich HTML for Word/Google Docs, Markdown, and LaTeX `booktabs`), and draft APA Methods paragraphs.
+- **Design:** Exact power & sample size analysis aligned with G\*Power 3.1 and R `pwr` (11 test families including Spearman's rank correlation), with effect-size converters and attrition adjustment.
+- **Analyze:** SPSS-style & advanced statistical analysis suite supporting **CSV, TSV, Excel (`.xlsx`), SPSS (`.sav`/`.zsav`), Stata (`.dta`), and SAS (`.sas7bdat`/`.xpt`)** files with metadata labels—covering standard parametric/non-parametric tests, General Linear Models (Type I/II/III ANOVA/ANCOVA, MANOVA, MixedLM, Robust RLM, Quantile Regression, WLS), and Generalized Models (full GLM Family × Link matrix including Tweedie, Ordinal & Multinomial Logistic, Zero-Inflated ZIP/ZINB, and GEE).
+- **Review:** Publication-ready vector SVG and 300-DPI PNG figures, APA 7th-edition tables (rich HTML for Word/Google Docs, Markdown, and LaTeX `booktabs`), and draft APA Methods/Results paragraphs synced from both Design and Analyze.
 
 ---
 
