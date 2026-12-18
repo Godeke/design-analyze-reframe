@@ -1,0 +1,904 @@
+"""M2 Standard Parametric & Non-Parametric Statistical Tests (SPSS-style)."""
+
+from __future__ import annotations
+
+import itertools
+import math
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+from dar.engine.analyze._helpers import (
+    coerce_numeric,
+    fmt_num,
+    fmt_p,
+    holm_adjust,
+    levene_check,
+    require_columns,
+    shapiro_check,
+)
+from dar.engine.analyze.datasets import StoredDataset
+from dar.engine.analyze.models import (
+    AnalysisResult,
+    AnalyzeRequest,
+    AssumptionCheck,
+    DesignBridgeSpec,
+    KpiMetric,
+    ResultTable,
+)
+
+
+def run_descriptives(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
+    cols = req.outcomes or ([req.outcome] if req.outcome else [])
+    if not cols:
+        cols = [c for c in ds.df.columns if pd.api.types.is_numeric_dtype(ds.df[c])][:8]
+    if not cols:
+        raise ValueError("Select at least one numeric variable for descriptives.")
+    require_columns(ds.df, cols + ([req.group_var] if req.group_var else []))
+
+    rows: list[list[Any]] = []
+    assumptions: list[AssumptionCheck] = []
+    plot_groups: list[dict[str, Any]] = []
+
+    def _stats_row(label: str, arr: np.ndarray) -> list[Any]:
+        n = len(arr)
+        mean = float(np.mean(arr))
+        sd = float(np.std(arr, ddof=1)) if n > 1 else 0.0
+        se = sd / math.sqrt(n) if n > 0 else 0.0
+        med = float(np.median(arr))
+        q1, q3 = np.percentile(arr, [25, 75])
+        iqr = float(q3 - q1)
+        skew = float(stats.skew(arr, bias=False)) if n > 2 else float("nan")
+        kurt = float(stats.kurtosis(arr, bias=False)) if n > 3 else float("nan")
+        chk = shapiro_check(arr, label=f"Shapiro–Wilk ({label})")
+        if len(assumptions) < 12:
+            assumptions.append(chk)
+        return [
+            label,
+            n,
+            fmt_num(mean, 3),
+            fmt_num(sd, 3),
+            fmt_num(se, 3),
+            fmt_num(med, 3),
+            fmt_num(iqr, 3),
+            fmt_num(float(np.min(arr)), 3),
+            fmt_num(float(np.max(arr)), 3),
+            fmt_num(skew, 2),
+            fmt_num(kurt, 2),
+            fmt_p(chk.p_value),
+        ]
+
+    if req.group_var:
+        primary_col = cols[0]
+        sub = ds.df[[primary_col, req.group_var]].dropna()
+        sub[primary_col] = coerce_numeric(sub[primary_col], primary_col)
+        sub = sub.dropna()
+        for grp_name, gdf in sub.groupby(req.group_var, observed=False):
+            arr = gdf[primary_col].to_numpy(dtype=float)
+            if len(arr) == 0:
+                continue
+            rows.append(_stats_row(f"{primary_col} | {grp_name}", arr))
+            ci_half = (
+                float(stats.t.ppf(0.975, len(arr) - 1) * np.std(arr, ddof=1) / math.sqrt(len(arr)))
+                if len(arr) > 1
+                else 0.0
+            )
+            plot_groups.append(
+                {
+                    "label": str(grp_name),
+                    "mean": round(float(np.mean(arr)), 4),
+                    "ci_low": round(float(np.mean(arr) - ci_half), 4),
+                    "ci_high": round(float(np.mean(arr) + ci_half), 4),
+                    "n": int(len(arr)),
+                }
+            )
+        n_used = len(sub)
+        n_dropped = len(ds.df) - n_used
+        title = f"Descriptive Statistics for {primary_col} by {req.group_var}"
+    else:
+        n_used = len(ds.df)
+        n_dropped = 0
+        for col in cols:
+            arr = coerce_numeric(ds.df[col], col).dropna().to_numpy(dtype=float)
+            if len(arr) == 0:
+                continue
+            rows.append(_stats_row(col, arr))
+        title = "Descriptive Statistics & Normality Checks"
+
+    table = ResultTable(
+        title=title,
+        columns=["Variable", "n", "Mean", "SD", "SE", "Median", "IQR", "Min", "Max", "Skew", "Kurtosis", "Shapiro p"],
+        rows=rows,
+        align=["left"] + ["right"] * 11,
+        note="Skewness and excess kurtosis are bias-corrected; Shapiro p < .05 indicates departure from normality.",
+    )
+    kpis = [
+        KpiMetric(label="Variables / Strata", value=str(len(rows)), sub=ds.name),
+        KpiMetric(label="Observations", value=f"{n_used:,}", sub=f"{n_dropped} dropped" if n_dropped else "Complete cases"),
+    ]
+    narrative = (
+        f"Descriptive statistics and Shapiro–Wilk normality diagnostics were computed across {len(rows)} "
+        f"variable(s)/strata in {ds.name} (N = {n_used:,})."
+    )
+    plot_data = (
+        {"type": "group_means", "title": f"Group Means (95% CI): {cols[0]} by {req.group_var}", "y_label": cols[0], "groups": plot_groups}
+        if plot_groups
+        else None
+    )
+    return AnalysisResult(
+        analysis_type="descriptives",
+        analysis_label="Descriptive Statistics & Normality",
+        category="standard",
+        dataset_name=ds.name,
+        n_used=n_used,
+        n_dropped=n_dropped,
+        kpis=kpis,
+        tables=[table],
+        assumptions=assumptions,
+        narrative=narrative,
+        plot_data=plot_data,
+    )
+
+
+def run_t_independent(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
+    if not req.outcome or not req.group_var:
+        raise ValueError("Independent-samples t-test requires 'outcome' and 'group_var'.")
+    require_columns(ds.df, [req.outcome, req.group_var])
+
+    sub = ds.df[[req.outcome, req.group_var]].copy()
+    sub[req.outcome] = coerce_numeric(sub[req.outcome], req.outcome)
+    sub = sub.dropna()
+    n_used = len(sub)
+    n_dropped = len(ds.df) - n_used
+
+    grouped = [(str(k), g[req.outcome].to_numpy(dtype=float)) for k, g in sub.groupby(req.group_var, observed=False)]
+    if len(grouped) != 2:
+        raise ValueError(
+            f"Independent-samples t-test requires exactly 2 groups in '{req.group_var}', found {len(grouped)}."
+        )
+
+    (g1_name, x1), (g2_name, x2) = grouped
+    if len(x1) < 2 or len(x2) < 2:
+        raise ValueError("Each group must have at least 2 observations.")
+
+    n1, n2 = len(x1), len(x2)
+    m1, m2 = float(np.mean(x1)), float(np.mean(x2))
+    s1, s2 = float(np.std(x1, ddof=1)), float(np.std(x2, ddof=1))
+    diff = m1 - m2
+
+    res = stats.ttest_ind(x1, x2, equal_var=req.equal_var)
+    t_stat = float(res.statistic)
+    p_val = float(res.pvalue)
+    df = float(res.df)
+    ci = res.confidence_interval(confidence_level=1.0 - req.alpha)
+    ci_low, ci_high = float(ci.low), float(ci.high)
+
+    # Pooled SD, Cohen's d, Hedges' g
+    sd_pooled = math.sqrt(((n1 - 1) * s1**2 + (n2 - 1) * s2**2) / (n1 + n2 - 2))
+    cohens_d = diff / sd_pooled if sd_pooled > 0 else 0.0
+    j_corr = 1.0 - 3.0 / (4.0 * (n1 + n2 - 2) - 1.0)
+    hedges_g = cohens_d * j_corr
+
+    assumptions = [
+        levene_check([x1, x2]),
+        shapiro_check(x1, f"Shapiro–Wilk ({g1_name})"),
+        shapiro_check(x2, f"Shapiro–Wilk ({g2_name})"),
+    ]
+
+    variant = "Student's" if req.equal_var else "Welch's"
+    grp_table = ResultTable(
+        title=f"Group Descriptives for {req.outcome} by {req.group_var}",
+        columns=["Group", "n", "Mean", "SD", "SE", "Median", "IQR"],
+        rows=[
+            [g1_name, n1, fmt_num(m1), fmt_num(s1), fmt_num(s1 / math.sqrt(n1)), fmt_num(float(np.median(x1))), fmt_num(float(np.percentile(x1, 75) - np.percentile(x1, 25)))],
+            [g2_name, n2, fmt_num(m2), fmt_num(s2), fmt_num(s2 / math.sqrt(n2)), fmt_num(float(np.median(x2))), fmt_num(float(np.percentile(x2, 75) - np.percentile(x2, 25)))],
+        ],
+        align=["left"] + ["right"] * 6,
+    )
+    test_table = ResultTable(
+        title=f"{variant} Independent-Samples t-Test",
+        columns=["Contrast", "Mean Diff", "95% CI", "t", "df", "p", "Cohen's d", "Hedges' g"],
+        rows=[
+            [
+                f"{g1_name} − {g2_name}",
+                fmt_num(diff),
+                f"[{ci_low:.3f}, {ci_high:.3f}]",
+                fmt_num(t_stat),
+                fmt_num(df, 2),
+                fmt_p(p_val),
+                fmt_num(cohens_d),
+                fmt_num(hedges_g),
+            ]
+        ],
+        align=["left"] + ["right"] * 7,
+    )
+
+    kpis = [
+        KpiMetric(label=f"{variant} t", value=f"{t_stat:.3f}", sub=f"df = {df:.1f}"),
+        KpiMetric(label="p-value", value=fmt_p(p_val), sub="Statistically significant" if p_val < req.alpha else "Not significant"),
+        KpiMetric(label="Cohen's d", value=f"{abs(cohens_d):.3f}", sub=f"Hedges' g = {hedges_g:.3f}"),
+        KpiMetric(label="Mean Difference", value=f"{diff:.3f}", sub=f"95% CI [{ci_low:.2f}, {ci_high:.2f}]"),
+    ]
+    narrative = (
+        f"A {variant} independent-samples t-test compared {req.outcome} between {g1_name} "
+        f"(M = {m1:.2f}, SD = {s1:.2f}, n = {n1}) and {g2_name} (M = {m2:.2f}, SD = {s2:.2f}, n = {n2}). "
+        f"The difference was {'statistically significant' if p_val < req.alpha else 'not statistically significant'}, "
+        f"t({df:.2f}) = {t_stat:.2f}, p {('= ' + fmt_p(p_val)) if p_val >= 0.001 else fmt_p(p_val)}, "
+        f"mean difference = {diff:.2f}, 95% CI [{ci_low:.2f}, {ci_high:.2f}], Cohen's d = {cohens_d:.2f} "
+        f"(Hedges' g = {hedges_g:.2f})."
+    )
+    ci1 = float(stats.t.ppf(0.975, n1 - 1) * s1 / math.sqrt(n1))
+    ci2 = float(stats.t.ppf(0.975, n2 - 1) * s2 / math.sqrt(n2))
+    plot_data = {
+        "type": "group_means",
+        "title": f"{req.outcome} by {req.group_var} (Mean ± 95% CI)",
+        "y_label": req.outcome,
+        "groups": [
+            {"label": g1_name, "mean": round(m1, 4), "ci_low": round(m1 - ci1, 4), "ci_high": round(m1 + ci1, 4), "n": n1},
+            {"label": g2_name, "mean": round(m2, 4), "ci_low": round(m2 - ci2, 4), "ci_high": round(m2 + ci2, 4), "n": n2},
+        ],
+    }
+    bridge = DesignBridgeSpec(
+        test_family="t_independent",
+        total_n=n_used,
+        effect_size=round(max(abs(cohens_d), 0.05), 3),
+        effect_label=f"Observed |d| = {abs(cohens_d):.3f}",
+        extra_params={"allocation_ratio": round(n2 / n1, 3)},
+    )
+    return AnalysisResult(
+        analysis_type="t_independent",
+        analysis_label=f"{variant} Independent-Samples t-Test",
+        category="standard",
+        dataset_name=ds.name,
+        n_used=n_used,
+        n_dropped=n_dropped,
+        kpis=kpis,
+        tables=[grp_table, test_table],
+        assumptions=assumptions,
+        narrative=narrative,
+        plot_data=plot_data,
+        design_bridge=bridge,
+    )
+
+
+def run_t_paired(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
+    if not req.var1 or not req.var2:
+        raise ValueError("Paired-samples t-test requires 'var1' and 'var2'.")
+    require_columns(ds.df, [req.var1, req.var2])
+    sub = pd.DataFrame(
+        {
+            "v1": coerce_numeric(ds.df[req.var1], req.var1),
+            "v2": coerce_numeric(ds.df[req.var2], req.var2),
+        }
+    ).dropna()
+    n_used = len(sub)
+    if n_used < 3:
+        raise ValueError("Paired-samples t-test requires at least 3 complete pairs.")
+    x1 = sub["v1"].to_numpy(dtype=float)
+    x2 = sub["v2"].to_numpy(dtype=float)
+    diffs = x1 - x2
+
+    res = stats.ttest_rel(x1, x2)
+    t_stat = float(res.statistic)
+    p_val = float(res.pvalue)
+    df = float(res.df)
+    ci = res.confidence_interval(confidence_level=1.0 - req.alpha)
+    mean_diff = float(np.mean(diffs))
+    sd_diff = float(np.std(diffs, ddof=1))
+    dz = mean_diff / sd_diff if sd_diff > 0 else 0.0
+
+    assumptions = [shapiro_check(diffs, "Normality of Paired Differences (Shapiro–Wilk)")]
+    table = ResultTable(
+        title=f"Paired-Samples t-Test ({req.var1} vs. {req.var2})",
+        columns=["Pair", "n", "Mean Diff", "SD Diff", "95% CI", "t", "df", "p", "Cohen's d_z"],
+        rows=[
+            [
+                f"{req.var1} − {req.var2}",
+                n_used,
+                fmt_num(mean_diff),
+                fmt_num(sd_diff),
+                f"[{float(ci.low):.3f}, {float(ci.high):.3f}]",
+                fmt_num(t_stat),
+                int(df),
+                fmt_p(p_val),
+                fmt_num(dz),
+            ]
+        ],
+        align=["left"] + ["right"] * 8,
+    )
+    kpis = [
+        KpiMetric(label="Paired t", value=f"{t_stat:.3f}", sub=f"df = {int(df)}"),
+        KpiMetric(label="p-value", value=fmt_p(p_val), sub="Significant" if p_val < req.alpha else "Not significant"),
+        KpiMetric(label="Cohen's d_z", value=f"{abs(dz):.3f}", sub=f"Mean Δ = {mean_diff:.3f}"),
+        KpiMetric(label="Complete Pairs", value=str(n_used), sub=f"{len(ds.df) - n_used} dropped"),
+    ]
+    narrative = (
+        f"A paired-samples t-test compared {req.var1} (M = {np.mean(x1):.2f}, SD = {np.std(x1, ddof=1):.2f}) "
+        f"and {req.var2} (M = {np.mean(x2):.2f}, SD = {np.std(x2, ddof=1):.2f}) across N = {n_used} pairs. "
+        f"The mean difference was {mean_diff:.2f} (SD = {sd_diff:.2f}, 95% CI [{float(ci.low):.2f}, {float(ci.high):.2f}]), "
+        f"t({int(df)}) = {t_stat:.2f}, p {('= ' + fmt_p(p_val)) if p_val >= 0.001 else fmt_p(p_val)}, d_z = {dz:.2f}."
+    )
+    ci1 = float(stats.t.ppf(0.975, n_used - 1) * np.std(x1, ddof=1) / math.sqrt(n_used))
+    ci2 = float(stats.t.ppf(0.975, n_used - 1) * np.std(x2, ddof=1) / math.sqrt(n_used))
+    plot_data = {
+        "type": "group_means",
+        "title": f"Paired Comparison: {req.var1} vs. {req.var2} (Mean ± 95% CI)",
+        "y_label": "Value",
+        "groups": [
+            {"label": req.var1, "mean": round(float(np.mean(x1)), 4), "ci_low": round(float(np.mean(x1) - ci1), 4), "ci_high": round(float(np.mean(x1) + ci1), 4), "n": n_used},
+            {"label": req.var2, "mean": round(float(np.mean(x2)), 4), "ci_low": round(float(np.mean(x2) - ci2), 4), "ci_high": round(float(np.mean(x2) + ci2), 4), "n": n_used},
+        ],
+    }
+    bridge = DesignBridgeSpec(
+        test_family="t_paired",
+        total_n=n_used,
+        effect_size=round(max(abs(dz), 0.05), 3),
+        effect_label=f"Observed |d_z| = {abs(dz):.3f}",
+    )
+    return AnalysisResult(
+        analysis_type="t_paired",
+        analysis_label="Paired-Samples t-Test",
+        category="standard",
+        dataset_name=ds.name,
+        n_used=n_used,
+        n_dropped=len(ds.df) - n_used,
+        kpis=kpis,
+        tables=[table],
+        assumptions=assumptions,
+        narrative=narrative,
+        plot_data=plot_data,
+        design_bridge=bridge,
+    )
+
+
+def run_t_one_sample(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
+    if not req.outcome:
+        raise ValueError("One-sample t-test requires 'outcome'.")
+    require_columns(ds.df, [req.outcome])
+    x = coerce_numeric(ds.df[req.outcome], req.outcome).dropna().to_numpy(dtype=float)
+    n_used = len(x)
+    if n_used < 3:
+        raise ValueError("One-sample t-test requires at least 3 observations.")
+
+    res = stats.ttest_1samp(x, popmean=req.mu0)
+    t_stat = float(res.statistic)
+    p_val = float(res.pvalue)
+    df = int(res.df)
+    ci = res.confidence_interval(confidence_level=1.0 - req.alpha)
+    mean = float(np.mean(x))
+    sd = float(np.std(x, ddof=1))
+    d = (mean - req.mu0) / sd if sd > 0 else 0.0
+
+    table = ResultTable(
+        title=f"One-Sample t-Test for {req.outcome} (Test Value μ₀ = {req.mu0:g})",
+        columns=["Variable", "n", "Mean", "SD", "Mean − μ₀", "95% CI (Mean)", "t", "df", "p", "Cohen's d"],
+        rows=[
+            [
+                req.outcome,
+                n_used,
+                fmt_num(mean),
+                fmt_num(sd),
+                fmt_num(mean - req.mu0),
+                f"[{float(ci.low):.3f}, {float(ci.high):.3f}]",
+                fmt_num(t_stat),
+                df,
+                fmt_p(p_val),
+                fmt_num(d),
+            ]
+        ],
+        align=["left"] + ["right"] * 9,
+    )
+    kpis = [
+        KpiMetric(label="t-Statistic", value=f"{t_stat:.3f}", sub=f"df = {df}"),
+        KpiMetric(label="p-value", value=fmt_p(p_val), sub=f"vs. μ₀ = {req.mu0:g}"),
+        KpiMetric(label="Cohen's d", value=f"{abs(d):.3f}", sub=f"Mean = {mean:.3f}"),
+        KpiMetric(label="Sample Size", value=str(n_used), sub=f"SD = {sd:.3f}"),
+    ]
+    narrative = (
+        f"A one-sample t-test compared {req.outcome} (M = {mean:.2f}, SD = {sd:.2f}, N = {n_used}) against "
+        f"μ₀ = {req.mu0:g}, yielding t({df}) = {t_stat:.2f}, p {('= ' + fmt_p(p_val)) if p_val >= 0.001 else fmt_p(p_val)}, "
+        f"Cohen's d = {d:.2f}."
+    )
+    bridge = DesignBridgeSpec(
+        test_family="t_one_sample",
+        total_n=n_used,
+        effect_size=round(max(abs(d), 0.05), 3),
+        effect_label=f"Observed |d| = {abs(d):.3f}",
+    )
+    return AnalysisResult(
+        analysis_type="t_one_sample",
+        analysis_label="One-Sample t-Test",
+        category="standard",
+        dataset_name=ds.name,
+        n_used=n_used,
+        n_dropped=len(ds.df) - n_used,
+        kpis=kpis,
+        tables=[table],
+        assumptions=[shapiro_check(x, f"Shapiro–Wilk ({req.outcome})")],
+        narrative=narrative,
+        design_bridge=bridge,
+    )
+
+
+def run_mann_whitney(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
+    if not req.outcome or not req.group_var:
+        raise ValueError("Mann–Whitney U test requires 'outcome' and 'group_var'.")
+    require_columns(ds.df, [req.outcome, req.group_var])
+    sub = ds.df[[req.outcome, req.group_var]].copy()
+    sub[req.outcome] = coerce_numeric(sub[req.outcome], req.outcome)
+    sub = sub.dropna()
+    grouped = [(str(k), g[req.outcome].to_numpy(dtype=float)) for k, g in sub.groupby(req.group_var, observed=False)]
+    if len(grouped) != 2:
+        raise ValueError(f"Mann–Whitney U requires exactly 2 groups in '{req.group_var}', found {len(grouped)}.")
+    (g1, x1), (g2, x2) = grouped
+    res = stats.mannwhitneyu(x1, x2, alternative="two-sided")
+    u_stat = float(res.statistic)
+    p_val = float(res.pvalue)
+    n1, n2 = len(x1), len(x2)
+    r_rb = 1.0 - (2.0 * u_stat) / (n1 * n2)
+
+    table = ResultTable(
+        title=f"Mann–Whitney U Test ({req.outcome} by {req.group_var})",
+        columns=["Group 1 (Median [IQR])", "Group 2 (Median [IQR])", "U", "p", "Rank-Biserial r"],
+        rows=[
+            [
+                f"{g1}: {np.median(x1):.2f} [{np.percentile(x1, 75) - np.percentile(x1, 25):.2f}] (n={n1})",
+                f"{g2}: {np.median(x2):.2f} [{np.percentile(x2, 75) - np.percentile(x2, 25):.2f}] (n={n2})",
+                f"{u_stat:.1f}",
+                fmt_p(p_val),
+                fmt_num(r_rb),
+            ]
+        ],
+        align=["left", "left", "right", "right", "right"],
+    )
+    kpis = [
+        KpiMetric(label="Mann–Whitney U", value=f"{u_stat:.1f}", sub=f"n1={n1}, n2={n2}"),
+        KpiMetric(label="p-value", value=fmt_p(p_val), sub="Two-sided"),
+        KpiMetric(label="Rank-Biserial r", value=f"{abs(r_rb):.3f}", sub=f"Signed r = {r_rb:.3f}"),
+        KpiMetric(label="Median Diff", value=f"{np.median(x1) - np.median(x2):.3f}", sub=f"{g1} − {g2}"),
+    ]
+    narrative = (
+        f"A Mann–Whitney U test compared {req.outcome} between {g1} (Mdn = {np.median(x1):.2f}, n = {n1}) "
+        f"and {g2} (Mdn = {np.median(x2):.2f}, n = {n2}), yielding U = {u_stat:.1f}, "
+        f"p {('= ' + fmt_p(p_val)) if p_val >= 0.001 else fmt_p(p_val)}, rank-biserial r = {r_rb:.2f}."
+    )
+    return AnalysisResult(
+        analysis_type="mann_whitney",
+        analysis_label="Mann–Whitney U Test (Non-Parametric)",
+        category="standard",
+        dataset_name=ds.name,
+        n_used=len(sub),
+        n_dropped=len(ds.df) - len(sub),
+        kpis=kpis,
+        tables=[table],
+        narrative=narrative,
+    )
+
+
+def run_wilcoxon(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
+    if not req.var1 or not req.var2:
+        raise ValueError("Wilcoxon signed-rank test requires 'var1' and 'var2'.")
+    require_columns(ds.df, [req.var1, req.var2])
+    sub = pd.DataFrame(
+        {"v1": coerce_numeric(ds.df[req.var1], req.var1), "v2": coerce_numeric(ds.df[req.var2], req.var2)}
+    ).dropna()
+    diffs = (sub["v1"] - sub["v2"]).to_numpy(dtype=float)
+    nz = diffs[diffs != 0]
+    if len(nz) < 2:
+        raise ValueError("Insufficient non-zero paired differences for Wilcoxon signed-rank test.")
+    res = stats.wilcoxon(sub["v1"], sub["v2"])
+    w_stat = float(res.statistic)
+    p_val = float(res.pvalue)
+    n_nz = len(nz)
+    # Matched-pairs rank-biserial correlation
+    r_rb = 1.0 - (2.0 * w_stat) / (n_nz * (n_nz + 1) / 2.0)
+
+    table = ResultTable(
+        title=f"Wilcoxon Signed-Rank Test ({req.var1} vs. {req.var2})",
+        columns=["Pair", "N Pairs", "Non-Zero", "Median Δ", "W", "p", "Rank-Biserial r"],
+        rows=[
+            [
+                f"{req.var1} − {req.var2}",
+                len(sub),
+                n_nz,
+                fmt_num(float(np.median(diffs))),
+                f"{w_stat:.1f}",
+                fmt_p(p_val),
+                fmt_num(r_rb),
+            ]
+        ],
+        align=["left"] + ["right"] * 6,
+    )
+    kpis = [
+        KpiMetric(label="Wilcoxon W", value=f"{w_stat:.1f}", sub=f"N = {len(sub)} pairs"),
+        KpiMetric(label="p-value", value=fmt_p(p_val), sub="Two-sided"),
+        KpiMetric(label="Rank-Biserial r", value=f"{abs(r_rb):.3f}", sub=f"Median Δ = {np.median(diffs):.3f}"),
+    ]
+    narrative = (
+        f"A Wilcoxon signed-rank test comparing {req.var1} (Mdn = {np.median(sub['v1']):.2f}) and "
+        f"{req.var2} (Mdn = {np.median(sub['v2']):.2f}) across N = {len(sub)} pairs yielded "
+        f"W = {w_stat:.1f}, p {('= ' + fmt_p(p_val)) if p_val >= 0.001 else fmt_p(p_val)}, r_rb = {r_rb:.2f}."
+    )
+    return AnalysisResult(
+        analysis_type="wilcoxon",
+        analysis_label="Wilcoxon Signed-Rank Test (Non-Parametric)",
+        category="standard",
+        dataset_name=ds.name,
+        n_used=len(sub),
+        n_dropped=len(ds.df) - len(sub),
+        kpis=kpis,
+        tables=[table],
+        narrative=narrative,
+    )
+
+
+def run_kruskal_wallis(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
+    if not req.outcome or not req.group_var:
+        raise ValueError("Kruskal–Wallis test requires 'outcome' and 'group_var'.")
+    require_columns(ds.df, [req.outcome, req.group_var])
+    sub = ds.df[[req.outcome, req.group_var]].copy()
+    sub[req.outcome] = coerce_numeric(sub[req.outcome], req.outcome)
+    sub = sub.dropna()
+    grouped = [(str(k), g[req.outcome].to_numpy(dtype=float)) for k, g in sub.groupby(req.group_var, observed=False)]
+    if len(grouped) < 2:
+        raise ValueError("Kruskal–Wallis requires at least 2 groups.")
+
+    arrays = [arr for _, arr in grouped]
+    h_stat, p_val = stats.kruskal(*arrays)
+    h_stat = float(h_stat)
+    p_val = float(p_val)
+    n_total = len(sub)
+    k = len(grouped)
+    df = k - 1
+    eps_sq = max(0.0, (h_stat - k + 1) / (n_total - k)) if n_total > k else 0.0
+
+    # Dunn's pairwise post-hoc test with tie correction + Holm adjustment
+    all_vals = sub[req.outcome].to_numpy(dtype=float)
+    ranks = stats.rankdata(all_vals)
+    _, tie_counts = np.unique(all_vals, return_counts=True)
+    tie_corr = float(np.sum(tie_counts**3 - tie_counts)) / (12.0 * (n_total - 1)) if n_total > 1 else 0.0
+    rank_var_base = n_total * (n_total + 1) / 12.0 - tie_corr
+
+    sub_ranked = sub.assign(_rank=ranks)
+    grp_rank_info = {
+        str(name): (len(g), float(g["_rank"].mean()), float(np.median(g[req.outcome])))
+        for name, g in sub_ranked.groupby(req.group_var, observed=False)
+    }
+
+    pair_names: list[tuple[str, str]] = []
+    raw_ps: list[float] = []
+    z_vals: list[float] = []
+    mean_rank_diffs: list[float] = []
+    for (g1, _), (g2, _) in itertools.combinations(grouped, 2):
+        n1, r1, _ = grp_rank_info[g1]
+        n2, r2, _ = grp_rank_info[g2]
+        se = math.sqrt(max(rank_var_base * (1.0 / n1 + 1.0 / n2), 1e-12))
+        z = (r1 - r2) / se
+        p_raw = float(2.0 * stats.norm.sf(abs(z)))
+        pair_names.append((g1, g2))
+        z_vals.append(z)
+        mean_rank_diffs.append(r1 - r2)
+        raw_ps.append(p_raw)
+
+    adj_ps = holm_adjust(raw_ps)
+    dunn_rows = [
+        [f"{g1} vs. {g2}", fmt_num(diff, 2), fmt_num(z, 3), fmt_p(pr), fmt_p(pa)]
+        for (g1, g2), diff, z, pr, pa in zip(pair_names, mean_rank_diffs, z_vals, raw_ps, adj_ps)
+    ]
+
+    summary_rows = [
+        [name, grp_rank_info[name][0], fmt_num(grp_rank_info[name][2]), fmt_num(float(np.percentile(arr, 75) - np.percentile(arr, 25))), fmt_num(grp_rank_info[name][1], 2)]
+        for name, arr in grouped
+    ]
+    tables = [
+        ResultTable(
+            title=f"Group Rank & Median Summary ({req.outcome} by {req.group_var})",
+            columns=["Group", "n", "Median", "IQR", "Mean Rank"],
+            rows=summary_rows,
+            align=["left", "right", "right", "right", "right"],
+        ),
+        ResultTable(
+            title="Dunn's Pairwise Post-Hoc Comparisons (Holm–Bonferroni Adjusted)",
+            columns=["Comparison", "Mean Rank Diff", "z", "p (raw)", "p (Holm)"],
+            rows=dunn_rows,
+            align=["left", "right", "right", "right", "right"],
+        ),
+    ]
+    kpis = [
+        KpiMetric(label="Kruskal–Wallis H", value=f"{h_stat:.3f}", sub=f"df = {df}"),
+        KpiMetric(label="p-value", value=fmt_p(p_val), sub="Omnibus rank test"),
+        KpiMetric(label="Epsilon-Squared (ε²)", value=f"{eps_sq:.3f}", sub="Non-parametric effect size"),
+        KpiMetric(label="Groups / N", value=f"{k} / {n_total}", sub="With Dunn post-hoc"),
+    ]
+    narrative = (
+        f"A Kruskal–Wallis test indicated a {'statistically significant' if p_val < req.alpha else 'non-significant'} "
+        f"difference in {req.outcome} across the {k} levels of {req.group_var}, H({df}) = {h_stat:.2f}, "
+        f"p {('= ' + fmt_p(p_val)) if p_val >= 0.001 else fmt_p(p_val)}, ε² = {eps_sq:.3f}."
+    )
+    return AnalysisResult(
+        analysis_type="kruskal_wallis",
+        analysis_label="Kruskal–Wallis H Test & Dunn Post-Hoc",
+        category="standard",
+        dataset_name=ds.name,
+        n_used=n_total,
+        n_dropped=len(ds.df) - n_total,
+        kpis=kpis,
+        tables=tables,
+        narrative=narrative,
+    )
+
+
+def run_correlation(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
+    if not req.var1 or not req.var2:
+        raise ValueError("Correlation analysis requires 'var1' and 'var2'.")
+    require_columns(ds.df, [req.var1, req.var2])
+    sub = pd.DataFrame(
+        {"x": coerce_numeric(ds.df[req.var1], req.var1), "y": coerce_numeric(ds.df[req.var2], req.var2)}
+    ).dropna()
+    n_used = len(sub)
+    if n_used < 4:
+        raise ValueError("Correlation requires at least 4 complete pairs.")
+
+    x = sub["x"].to_numpy(dtype=float)
+    y = sub["y"].to_numpy(dtype=float)
+    method = req.corr_method
+    if method == "pearson":
+        coef, p_val = stats.pearsonr(x, y)
+        sym, name = "r", "Pearson's r"
+        bridge_fam = "correlation_pearson"
+    elif method == "spearman":
+        coef, p_val = stats.spearmanr(x, y)
+        sym, name = "ρ_s", "Spearman's ρ_s"
+        bridge_fam = "correlation_spearman"
+    else:
+        coef, p_val = stats.kendalltau(x, y)
+        sym, name = "τ_b", "Kendall's τ_b"
+        bridge_fam = None
+
+    coef, p_val = float(coef), float(p_val)
+    # Fisher-z 95% CI for Pearson & Spearman (Bonett & Wright SE for Spearman)
+    ci_str = "—"
+    if method in ("pearson", "spearman") and abs(coef) < 0.9999:
+        z_est = math.atanh(coef)
+        se = math.sqrt((1.0 + 0.5 * coef**2) / (n_used - 3)) if method == "spearman" else 1.0 / math.sqrt(n_used - 3)
+        z_crit = float(stats.norm.ppf(1.0 - req.alpha / 2.0))
+        ci_lo = math.tanh(z_est - z_crit * se)
+        ci_hi = math.tanh(z_est + z_crit * se)
+        ci_str = f"[{ci_lo:.3f}, {ci_hi:.3f}]"
+
+    table = ResultTable(
+        title=f"Bivariate Correlation ({name})",
+        columns=["Pair", "N", sym, "R² / Shared Var", "95% CI", "p"],
+        rows=[[f"{req.var1} × {req.var2}", n_used, fmt_num(coef), fmt_num(coef**2), ci_str, fmt_p(p_val)]],
+        align=["left", "right", "right", "right", "right", "right"],
+    )
+    kpis = [
+        KpiMetric(label=name, value=f"{coef:.3f}", sub=f"95% CI {ci_str}"),
+        KpiMetric(label="p-value", value=fmt_p(p_val), sub="Two-tailed"),
+        KpiMetric(label="Shared Variance", value=f"{coef**2 * 100:.1f}%", sub=f"{sym}² = {coef**2:.3f}"),
+        KpiMetric(label="Pairs (N)", value=str(n_used), sub=f"{len(ds.df) - n_used} dropped"),
+    ]
+    assumptions = [shapiro_check(x, f"Shapiro–Wilk ({req.var1})"), shapiro_check(y, f"Shapiro–Wilk ({req.var2})")]
+    narrative = (
+        f"A {name} correlation between {req.var1} and {req.var2} (N = {n_used}) showed "
+        f"{sym} = {coef:.3f} (95% CI {ci_str}), p {('= ' + fmt_p(p_val)) if p_val >= 0.001 else fmt_p(p_val)}."
+    )
+
+    # Sample up to 250 scatter points + OLS trendline for visual clarity
+    idx = np.linspace(0, n_used - 1, min(n_used, 250), dtype=int)
+    slope, intercept = np.polyfit(x, y, 1)
+    plot_data = {
+        "type": "scatter",
+        "title": f"{req.var2} vs. {req.var1} ({sym} = {coef:.3f})",
+        "x_label": req.var1,
+        "y_label": req.var2,
+        "points": [{"x": round(float(x[i]), 4), "y": round(float(y[i]), 4)} for i in idx],
+        "trendline": [
+            {"x": round(float(np.min(x)), 4), "y": round(float(intercept + slope * np.min(x)), 4)},
+            {"x": round(float(np.max(x)), 4), "y": round(float(intercept + slope * np.max(x)), 4)},
+        ],
+    }
+    bridge = (
+        DesignBridgeSpec(
+            test_family=bridge_fam,
+            total_n=n_used,
+            effect_size=round(min(max(abs(coef), 0.05), 0.95), 3),
+            effect_label=f"Observed |{sym}| = {abs(coef):.3f}",
+        )
+        if bridge_fam
+        else None
+    )
+    return AnalysisResult(
+        analysis_type="correlation",
+        analysis_label=f"Bivariate Correlation ({name})",
+        category="standard",
+        dataset_name=ds.name,
+        n_used=n_used,
+        n_dropped=len(ds.df) - n_used,
+        kpis=kpis,
+        tables=[table],
+        assumptions=assumptions,
+        narrative=narrative,
+        plot_data=plot_data,
+        design_bridge=bridge,
+    )
+
+
+def run_chi_square(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
+    if not req.var1 or not req.var2:
+        raise ValueError("Chi-square contingency test requires 'var1' (rows) and 'var2' (columns).")
+    require_columns(ds.df, [req.var1, req.var2])
+    sub = ds.df[[req.var1, req.var2]].dropna()
+    ct = pd.crosstab(sub[req.var1], sub[req.var2])
+    if ct.shape[0] < 2 or ct.shape[1] < 2:
+        raise ValueError("Chi-square test requires at least a 2×2 contingency table.")
+
+    chi2, p_val, df, expected = stats.chi2_contingency(ct.to_numpy(), correction=False)
+    chi2, p_val, df = float(chi2), float(p_val), int(df)
+    n_total = int(ct.to_numpy().sum())
+    r, c = ct.shape
+    cramers_v = math.sqrt(chi2 / (n_total * min(r - 1, c - 1))) if n_total > 0 else 0.0
+    cohens_w = math.sqrt(chi2 / n_total) if n_total > 0 else 0.0
+
+    min_exp = float(np.min(expected))
+    pct_below_5 = float(np.mean(expected < 5.0) * 100.0)
+    assumptions = [
+        AssumptionCheck(
+            name="Expected Cell Counts",
+            statistic=f"Min expected = {min_exp:.2f}",
+            status="ok" if min_exp >= 5.0 else "warning",
+            detail=(
+                "All expected cell counts are ≥ 5."
+                if min_exp >= 5.0
+                else f"{pct_below_5:.1f}% of cells have expected count < 5; prefer Fisher's exact test."
+            ),
+        )
+    ]
+
+    fisher_p: float | None = None
+    if r == 2 and c == 2:
+        _, fp = stats.fisher_exact(ct.to_numpy())
+        fisher_p = float(fp)
+
+    obs_rows: list[list[Any]] = []
+    for i, row_lbl in enumerate(ct.index):
+        row_vals: list[Any] = [str(row_lbl)]
+        for j in range(c):
+            row_vals.append(f"{int(ct.iloc[i, j])} ({expected[i, j]:.1f})")
+        row_vals.append(int(ct.iloc[i].sum()))
+        obs_rows.append(row_vals)
+
+    ct_table = ResultTable(
+        title=f"Contingency Table: {req.var1} × {req.var2} — Observed (Expected)",
+        columns=[req.var1] + [str(col) for col in ct.columns] + ["Row Total"],
+        rows=obs_rows,
+        align=["left"] + ["right"] * (c + 1),
+    )
+    stat_rows = [["Pearson χ²", fmt_num(chi2, 3), df, fmt_p(p_val), fmt_num(cramers_v, 3), fmt_num(cohens_w, 3)]]
+    if fisher_p is not None:
+        stat_rows.append(["Fisher's Exact (2×2)", "—", "—", fmt_p(fisher_p), fmt_num(cramers_v, 3), fmt_num(cohens_w, 3)])
+
+    test_table = ResultTable(
+        title="Chi-Square Test of Independence",
+        columns=["Test", "Statistic", "df", "p", "Cramér's V", "Cohen's w"],
+        rows=stat_rows,
+        align=["left", "right", "right", "right", "right", "right"],
+    )
+    kpis = [
+        KpiMetric(label="Pearson χ²", value=f"{chi2:.3f}", sub=f"df = {df}"),
+        KpiMetric(label="p-value", value=fmt_p(p_val), sub=f"Fisher p = {fmt_p(fisher_p)}" if fisher_p is not None else f"{r}×{c} table"),
+        KpiMetric(label="Cramér's V", value=f"{cramers_v:.3f}", sub=f"Cohen's w = {cohens_w:.3f}"),
+        KpiMetric(label="Total N", value=f"{n_total:,}", sub=f"Min expected = {min_exp:.1f}"),
+    ]
+    narrative = (
+        f"A Pearson chi-square test of independence examined the association between {req.var1} and {req.var2} "
+        f"(N = {n_total:,}), χ²({df}) = {chi2:.2f}, p {('= ' + fmt_p(p_val)) if p_val >= 0.001 else fmt_p(p_val)}, "
+        f"Cramér's V = {cramers_v:.3f}."
+    )
+    bridge = DesignBridgeSpec(
+        test_family="chi_square",
+        total_n=n_total,
+        effect_size=round(max(cohens_w, 0.05), 3),
+        effect_label=f"Observed w = {cohens_w:.3f}",
+        extra_params={"numerator_df": df},
+    )
+    return AnalysisResult(
+        analysis_type="chi_square",
+        analysis_label="Chi-Square Test of Independence",
+        category="standard",
+        dataset_name=ds.name,
+        n_used=n_total,
+        n_dropped=len(ds.df) - n_total,
+        kpis=kpis,
+        tables=[ct_table, test_table],
+        assumptions=assumptions,
+        narrative=narrative,
+        design_bridge=bridge,
+    )
+
+
+def _cronbach_alpha(matrix: np.ndarray) -> float:
+    k = matrix.shape[1]
+    if k < 2:
+        return float("nan")
+    item_vars = np.var(matrix, axis=0, ddof=1)
+    total_var = float(np.var(np.sum(matrix, axis=1), ddof=1))
+    if total_var <= 0:
+        return float("nan")
+    return float((k / (k - 1.0)) * (1.0 - np.sum(item_vars) / total_var))
+
+
+def run_reliability(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
+    items = req.items or req.predictors
+    if len(items) < 2:
+        raise ValueError("Cronbach's alpha reliability analysis requires at least 2 numeric items.")
+    require_columns(ds.df, items)
+    sub = pd.DataFrame({col: coerce_numeric(ds.df[col], col) for col in items}).dropna()
+    n_used = len(sub)
+    if n_used < 3:
+        raise ValueError("Reliability analysis requires at least 3 complete cases.")
+
+    mat = sub.to_numpy(dtype=float)
+    k = len(items)
+    alpha_val = _cronbach_alpha(mat)
+
+    # Exact Feldt (1965) 95% confidence interval for Cronbach's alpha
+    df1 = n_used - 1
+    df2 = (n_used - 1) * (k - 1)
+    f_lo = float(stats.f.ppf(1.0 - req.alpha / 2.0, df1, df2))
+    f_hi = float(stats.f.ppf(req.alpha / 2.0, df1, df2))
+    ci_low = 1.0 - (1.0 - alpha_val) * f_lo
+    ci_high = 1.0 - (1.0 - alpha_val) * f_hi
+
+    # Inter-item correlation mean
+    corr_mat = np.corrcoef(mat, rowvar=False)
+    off_diag = corr_mat[np.triu_indices(k, k=1)]
+    mean_r = float(np.nanmean(off_diag))
+
+    # Item-total statistics (SPSS style)
+    total_scores = np.sum(mat, axis=1)
+    item_rows: list[list[Any]] = []
+    for idx, col in enumerate(items):
+        rest_mat = np.delete(mat, idx, axis=1)
+        rest_sum = total_scores - mat[:, idx]
+        citc = float(stats.pearsonr(mat[:, idx], rest_sum).statistic) if np.std(mat[:, idx]) > 0 else float("nan")
+        alpha_del = _cronbach_alpha(rest_mat) if k > 2 else float("nan")
+        item_rows.append(
+            [
+                col,
+                fmt_num(float(np.mean(mat[:, idx])), 3),
+                fmt_num(float(np.std(mat[:, idx], ddof=1)), 3),
+                fmt_num(citc, 3),
+                fmt_num(alpha_del, 3),
+            ]
+        )
+
+    table = ResultTable(
+        title="Item-Total Reliability Diagnostics (SPSS Style)",
+        columns=["Item", "Mean", "SD", "Corrected Item-Total r", "Cronbach's α if Deleted"],
+        rows=item_rows,
+        align=["left", "right", "right", "right", "right"],
+        note=f"Overall Cronbach's α = {alpha_val:.3f}, Feldt 95% CI [{ci_low:.3f}, {ci_high:.3f}], mean inter-item r = {mean_r:.3f}.",
+    )
+    kpis = [
+        KpiMetric(label="Cronbach's α", value=f"{alpha_val:.3f}", sub=f"95% CI [{ci_low:.3f}, {ci_high:.3f}]"),
+        KpiMetric(label="Items (k)", value=str(k), sub=f"Mean inter-item r = {mean_r:.3f}"),
+        KpiMetric(label="Complete Cases", value=str(n_used), sub=f"{len(ds.df) - n_used} dropped"),
+    ]
+    narrative = (
+        f"Internal consistency reliability across {k} items (N = {n_used}) yielded Cronbach's α = {alpha_val:.3f} "
+        f"(Feldt 95% CI [{ci_low:.3f}, {ci_high:.3f}]), with a mean inter-item correlation of r = {mean_r:.3f}."
+    )
+    return AnalysisResult(
+        analysis_type="reliability",
+        analysis_label="Scale Reliability (Cronbach's α)",
+        category="standard",
+        dataset_name=ds.name,
+        n_used=n_used,
+        n_dropped=len(ds.df) - n_used,
+        kpis=kpis,
+        tables=[table],
+        narrative=narrative,
+    )

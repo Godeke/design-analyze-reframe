@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 from dataclasses import dataclass
+from typing import Any
 
 from dar.engine.design.models import PowerResult
 
@@ -239,3 +240,85 @@ def render_apa_tables(result: PowerResult) -> FormattedTables:
     tex_out = "\n".join(tex_lines)
 
     return FormattedTables(html=html_out, markdown=md_out, latex=tex_out)
+
+
+def render_analysis_tables(result: Any) -> FormattedTables:
+    """Render all ResultTables from an Analyze run into APA HTML, Markdown, and LaTeX."""
+    html_parts: list[str] = [
+        '<div style="font-family: \'Times New Roman\', Georgia, serif; color: #111827; font-size: 11pt; line-height: 1.45;">'
+    ]
+    md_parts: list[str] = []
+    tex_parts: list[str] = []
+
+    for idx, tbl in enumerate(result.tables, start=1):
+        aligns = tbl.align or (["left"] + ["right"] * max(len(tbl.columns) - 1, 0))
+        # HTML
+        margin_top = "0" if idx == 1 else "18px"
+        html_parts.append(f'<p style="margin: {margin_top} 0 2px 0; font-weight: bold;">Table {idx}</p>')
+        html_parts.append(f'<p style="margin: 0 0 8px 0; font-style: italic;">{html.escape(tbl.title)}</p>')
+        html_parts.append(
+            '<table style="width: 100%; border-collapse: collapse; border-top: 2px solid #111827; border-bottom: 2px solid #111827;">'
+        )
+        html_parts.append("<thead><tr>")
+        for col, al in zip(tbl.columns, aligns):
+            html_parts.append(
+                f'<th style="text-align: {al}; padding: 6px 8px; border-bottom: 1px solid #111827; font-weight: normal; font-style: italic;">{html.escape(str(col))}</th>'
+            )
+        html_parts.append("</tr></thead><tbody>")
+        for row in tbl.rows:
+            html_parts.append("<tr>")
+            for cell, al in zip(row, aligns):
+                html_parts.append(f'<td style="padding: 4px 8px; text-align: {al};">{html.escape(str(cell))}</td>')
+            html_parts.append("</tr>")
+        html_parts.append("</tbody></table>")
+        if tbl.note:
+            html_parts.append(
+                f'<p style="margin: 6px 0 0 0; font-size: 9.5pt;"><em>Note.</em> {html.escape(tbl.note)}</p>'
+            )
+
+        # Markdown
+        md_parts.append(f"**Table {idx}.** *{tbl.title}*")
+        md_parts.append("")
+        md_parts.append("| " + " | ".join(str(c) for c in tbl.columns) + " |")
+        md_parts.append("| " + " | ".join(":---" if al == "left" else "---:" for al in aligns) + " |")
+        for row in tbl.rows:
+            md_parts.append("| " + " | ".join(str(cell) for cell in row) + " |")
+        if tbl.note:
+            md_parts.append(f"\n*Note.* {tbl.note}")
+        md_parts.append("")
+
+        # LaTeX
+        col_spec = "".join("l" if al == "left" else "r" for al in aligns)
+        tex_parts.extend(
+            [
+                r"\begin{table}[htbp]",
+                r"\centering",
+                r"\begin{threeparttable}",
+                rf"\caption{{{_latex_escape(tbl.title)}}}",
+                rf"\begin{{tabular}}{{{col_spec}}}",
+                r"\toprule",
+                " & ".join(rf"\textit{{{_latex_escape(str(c))}}}" for c in tbl.columns) + r" \\",
+                r"\midrule",
+            ]
+        )
+        for row in tbl.rows:
+            tex_parts.append(" & ".join(_latex_escape(str(cell)) for cell in row) + r" \\")
+        tex_parts.extend([r"\bottomrule", r"\end{tabular}"])
+        if tbl.note:
+            tex_parts.extend(
+                [
+                    r"\begin{tablenotes}[flushleft]",
+                    r"\small",
+                    rf"\item \textit{{Note.}} {_latex_escape(tbl.note)}",
+                    r"\end{tablenotes}",
+                ]
+            )
+        tex_parts.extend([r"\end{threeparttable}", r"\end{table}", ""])
+
+    html_parts.append("</div>")
+    return FormattedTables(
+        html="\n".join(html_parts),
+        markdown="\n".join(md_parts).strip(),
+        latex="\n".join(tex_parts).strip(),
+    )
+

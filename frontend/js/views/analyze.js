@@ -1,0 +1,646 @@
+/** Analyze Pillar workbench controller (M1 Data + M2 Standard + M3 GLMs + M4 Generalized). */
+
+import {
+  downloadAnalysisPlot,
+  downloadAnalysisReport,
+  fetchAnalysisPlotSvgText,
+  fetchAnalyzeCatalog,
+  fetchDatasets,
+  fetchDatasetSummary,
+  loadSampleDataset,
+  runAnalyzeModel,
+  uploadDatasetFile,
+} from "../api.js";
+
+function escapeHtml(val) {
+  return String(val ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function makeSelectField(id, label, options, selectedVal = "", includeEmpty = false) {
+  const opts = [];
+  if (includeEmpty) opts.push(`<option value="">— None —</option>`);
+  for (const opt of options) {
+    const val = typeof opt === "string" ? opt : opt.value;
+    const lbl = typeof opt === "string" ? opt : opt.label;
+    const sel = val === selectedVal ? "selected" : "";
+    opts.push(`<option value="${escapeHtml(val)}" ${sel}>${escapeHtml(lbl)}</option>`);
+  }
+  return `
+    <div class="field">
+      <label for="${id}">${label}</label>
+      <select id="${id}">${opts.join("")}</select>
+    </div>`;
+}
+
+function makeCheckPills(name, label, options, checkedSet = new Set()) {
+  const pills = options
+    .map((opt) => {
+      const checked = checkedSet.has(opt) ? "checked" : "";
+      return `<label class="check-pill"><input type="checkbox" name="${name}" value="${escapeHtml(opt)}" ${checked} /><span>${escapeHtml(opt)}</span></label>`;
+    })
+    .join("");
+  return `
+    <div class="field">
+      <label>${label}</label>
+      <div class="check-pills">${pills || '<span class="muted small">No matching columns</span>'}</div>
+    </div>`;
+}
+
+export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) {
+  const state = {
+    catalog: [],
+    dataset: null,
+    activeTableTab: "html",
+    lastPayload: null,
+    lastBundle: null,
+  };
+
+  const analysisSelect = document.getElementById("analysis_type");
+  const dynamicFields = document.getElementById("analyze-dynamic-fields");
+  const dsSelect = document.getElementById("dataset-select");
+  const dsName = document.getElementById("ds-name");
+  const dsMeta = document.getElementById("ds-meta");
+  const dsUploadErr = document.getElementById("ds-upload-error");
+  const analyzeErr = document.getElementById("analyze-error");
+  const inspector = document.getElementById("dataset-inspector");
+
+  // Populate grouped catalog dropdown
+  state.catalog = await fetchAnalyzeCatalog();
+  const grouped = new Map();
+  for (const item of state.catalog) {
+    if (!grouped.has(item.group)) grouped.set(item.group, []);
+    grouped.get(item.group).push(item);
+  }
+  analysisSelect.innerHTML = "";
+  for (const [grpName, items] of grouped.entries()) {
+    const og = document.createElement("optgroup");
+    og.label = grpName;
+    for (const item of items) {
+      const opt = document.createElement("option");
+      opt.value = item.id;
+      opt.textContent = item.label;
+      og.appendChild(opt);
+    }
+    analysisSelect.appendChild(og);
+  }
+  analysisSelect.value = "anova";
+
+  function getColsByType(types) {
+    if (!state.dataset) return [];
+    return state.dataset.variables.filter((v) => types.includes(v.inferred_type)).map((v) => v.name);
+  }
+
+  function allCols() {
+    return state.dataset ? state.dataset.variables.map((v) => v.name) : [];
+  }
+
+  function pickDefault(preferredList, fallbackList) {
+    const avail = new Set(allCols());
+    for (const name of preferredList) {
+      if (avail.has(name)) return name;
+    }
+    return fallbackList[0] || allCols()[0] || "";
+  }
+
+  function renderDatasetBar(summary) {
+    state.dataset = summary;
+    dsName.textContent = summary.name;
+    dsMeta.textContent = ` · ${summary.n_rows.toLocaleString()} rows × ${summary.n_cols} columns (${summary.source_format.toUpperCase()})`;
+
+    // Variables inspector table
+    const varRows = summary.variables
+      .map(
+        (v) => `
+        <tr>
+          <td><strong>${escapeHtml(v.name)}</strong></td>
+          <td><span class="type-badge">${escapeHtml(v.inferred_type)}</span></td>
+          <td>${v.n_unique}</td>
+          <td>${v.n_missing}</td>
+          <td>${escapeHtml(v.label || "—")}</td>
+        </tr>`
+      )
+      .join("");
+    document.getElementById("ds-variables-table").innerHTML = `
+      <table class="mini-table">
+        <thead><tr><th>Column</th><th>Type</th><th>Unique</th><th>Missing</th><th>Label (SPSS/SAS/Stata)</th></tr></thead>
+        <tbody>${varRows}</tbody>
+      </table>`;
+
+    // Data preview table
+    const cols = summary.variables.map((v) => v.name);
+    const prevHead = cols.map((c) => `<th>${escapeHtml(c)}</th>`).join("");
+    const prevBody = summary.preview_rows
+      .map((r) => `<tr>${cols.map((c) => `<td>${escapeHtml(r[c] ?? "")}</td>`).join("")}</tr>`)
+      .join("");
+    document.getElementById("ds-preview-table").innerHTML = `
+      <table class="mini-table">
+        <thead><tr>${prevHead}</tr></thead>
+        <tbody>${prevBody}</tbody>
+      </table>`;
+
+    renderDynamicFields();
+  }
+
+  async function refreshDatasetDropdown(selectedId) {
+    const info = await fetchDatasets();
+    dsSelect.innerHTML = "";
+    for (const d of info.loaded) {
+      const opt = document.createElement("option");
+      opt.value = d.dataset_id;
+      opt.textContent = `${d.name} (${d.n_rows}×${d.n_cols})`;
+      if (d.dataset_id === selectedId) opt.selected = true;
+      dsSelect.appendChild(opt);
+    }
+  }
+
+  function renderDynamicFields() {
+    if (!state.dataset) return;
+    const type = analysisSelect.value;
+    const numCols = getColsByType(["numeric", "binary"]);
+    const catCols = getColsByType(["categorical", "binary"]);
+    const cols = allCols();
+    const binaryCols = state.dataset.variables.filter((v) => v.n_unique === 2).map((v) => v.name);
+    const idCandidates = state.dataset.variables
+      .filter((v) => v.n_unique >= 3 && v.n_unique < state.dataset.n_rows)
+      .map((v) => v.name);
+
+    const htmlParts = [];
+
+    if (type === "descriptives") {
+      const defVars = new Set(numCols.filter((c) => !c.startsWith("scale_")).slice(0, 4));
+      htmlParts.push(makeCheckPills("outcomes", "Numeric Variables", numCols, defVars));
+      htmlParts.push(makeSelectField("opt_group_var", "Optional Stratify / Group By", catCols, "", true));
+    } else if (type === "t_independent" || type === "mann_whitney") {
+      htmlParts.push(makeSelectField("opt_outcome", "Outcome Variable", numCols, pickDefault(["post_score", "outcome"], numCols)));
+      htmlParts.push(makeSelectField("opt_group_var", "Two-Level Grouping Variable", binaryCols.length ? binaryCols : catCols, pickDefault(["site", "group", "remission"], binaryCols)));
+      if (type === "t_independent") {
+        htmlParts.push(`<div class="field"><label class="checkbox-inline"><input type="checkbox" id="opt_equal_var" /> Assume equal variances (Student's t; unchecked = Welch's t)</label></div>`);
+      }
+    } else if (type === "t_paired" || type === "wilcoxon") {
+      htmlParts.push(makeSelectField("opt_var1", "Variable 1 (e.g., Post)", numCols, pickDefault(["post_score"], numCols)));
+      htmlParts.push(makeSelectField("opt_var2", "Variable 2 (e.g., Baseline)", numCols, pickDefault(["baseline_score"], numCols.slice(1))));
+    } else if (type === "t_one_sample") {
+      htmlParts.push(makeSelectField("opt_outcome", "Outcome Variable", numCols, pickDefault(["post_score", "outcome"], numCols)));
+      htmlParts.push(`<div class="field"><label for="opt_mu0">Null Hypothesis Mean (μ₀)</label><input id="opt_mu0" type="number" step="0.5" value="50" /></div>`);
+    } else if (type === "kruskal_wallis") {
+      htmlParts.push(makeSelectField("opt_outcome", "Outcome Variable", numCols, pickDefault(["post_score", "improvement_ordinal", "outcome"], numCols)));
+      htmlParts.push(makeSelectField("opt_group_var", "Grouping Factor", catCols, pickDefault(["treatment", "group", "site"], catCols)));
+    } else if (type === "correlation") {
+      htmlParts.push(makeSelectField("opt_var1", "Variable X", numCols, pickDefault(["baseline_score", "time"], numCols)));
+      htmlParts.push(makeSelectField("opt_var2", "Variable Y", numCols, pickDefault(["post_score", "outcome"], numCols.slice(1))));
+      htmlParts.push(
+        makeSelectField("opt_corr_method", "Correlation Method", [
+          { value: "pearson", label: "Pearson's r (Parametric)" },
+          { value: "spearman", label: "Spearman's ρ_s (Non-Parametric)" },
+          { value: "kendall", label: "Kendall's τ_b (Rank)" },
+        ])
+      );
+    } else if (type === "chi_square") {
+      htmlParts.push(makeSelectField("opt_var1", "Row Variable", catCols, pickDefault(["treatment", "group"], catCols)));
+      htmlParts.push(makeSelectField("opt_var2", "Column Variable", catCols, pickDefault(["remission", "binary_success", "site"], catCols.slice(1))));
+    } else if (type === "reliability") {
+      const scaleCols = numCols.filter((c) => c.startsWith("scale_"));
+      const defItems = new Set(scaleCols.length >= 2 ? scaleCols : numCols.slice(0, 4));
+      htmlParts.push(makeCheckPills("items", "Scale Items (≥ 2 numeric columns)", numCols, defItems));
+    } else if (type === "anova") {
+      htmlParts.push(makeSelectField("opt_outcome", "Dependent Variable", numCols, pickDefault(["post_score", "outcome"], numCols)));
+      const defFact = new Set([pickDefault(["treatment", "group"], catCols)].filter(Boolean));
+      htmlParts.push(makeCheckPills("categorical_predictors", "Grouping Factors (One-Way or Factorial)", catCols, defFact));
+      htmlParts.push(makeCheckPills("covariates", "Optional Covariates (ANCOVA)", numCols, new Set()));
+      htmlParts.push(`
+        <div class="field-row">
+          ${makeSelectField("opt_ss_type", "Sums of Squares", [
+            { value: "3", label: "Type III (SPSS default)" },
+            { value: "2", label: "Type II" },
+            { value: "1", label: "Type I (Sequential)" },
+          ], "3")}
+          ${makeSelectField("opt_posthoc", "Post-Hoc Pairwise", [
+            { value: "tukey", label: "Tukey HSD" },
+            { value: "games_howell", label: "Games–Howell (Unequal Var)" },
+            { value: "holm", label: "Holm–Bonferroni" },
+            { value: "none", label: "None" },
+          ], "tukey")}
+        </div>
+        <div class="field"><label class="checkbox-inline"><input type="checkbox" id="opt_interactions" /> Include factor interactions</label></div>`);
+    } else if (type === "manova") {
+      const defOuts = new Set(["post_score", "biomarker_b"].filter((c) => numCols.includes(c)));
+      if (defOuts.size < 2) numCols.slice(0, 2).forEach((c) => defOuts.add(c));
+      htmlParts.push(makeCheckPills("outcomes", "Dependent Outcomes (≥ 2)", numCols, defOuts));
+      const defPreds = new Set([pickDefault(["treatment", "group"], cols)].filter(Boolean));
+      htmlParts.push(makeCheckPills("predictors", "Factors / Covariates", cols.filter((c) => !c.endsWith("_id")), defPreds));
+    } else if (type === "ols" || type === "robust_lm" || type === "quantile_reg" || type === "wls") {
+      htmlParts.push(makeSelectField("opt_outcome", "Outcome Variable (Y)", numCols, pickDefault(["post_score", "outcome"], numCols)));
+      const nonId = cols.filter((c) => !c.endsWith("_id") && c !== pickDefault(["post_score", "outcome"], numCols));
+      const defPreds = new Set(["baseline_score", "treatment", "age", "time", "group", "covariate"].filter((c) => nonId.includes(c)).slice(0, 3));
+      if (!defPreds.size && nonId.length) defPreds.add(nonId[0]);
+      htmlParts.push(makeCheckPills("predictors", "Predictors (Numeric or Categorical)", nonId, defPreds));
+      htmlParts.push(`<div class="field"><label class="checkbox-inline"><input type="checkbox" id="opt_interactions" /> Include interactions</label></div>`);
+
+      if (type === "robust_lm") {
+        htmlParts.push(
+          makeSelectField("opt_robust_norm", "M-Estimator Norm", [
+            { value: "huber", label: "Huber's T (Balanced default)" },
+            { value: "tukey", label: "Tukey's Biweight (Redescending)" },
+            { value: "hampel", label: "Hampel's 17A" },
+            { value: "andrew", label: "Andrew's Wave" },
+          ])
+        );
+      } else if (type === "quantile_reg") {
+        htmlParts.push(`<div class="field"><label for="opt_quantiles">Quantiles (τ, comma-separated)</label><input id="opt_quantiles" type="text" value="0.25, 0.50, 0.75" /></div>`);
+      } else if (type === "wls") {
+        htmlParts.push(makeSelectField("opt_weight_var", "Weight Variable (leave None for automatic FGLS)", numCols, "", true));
+      }
+    } else if (type === "mixed_lm") {
+      htmlParts.push(makeSelectField("opt_outcome", "Outcome Variable (Y)", numCols, pickDefault(["outcome", "post_score"], numCols)));
+      htmlParts.push(makeSelectField("opt_cluster_var", "Cluster / Subject ID (Random Intercept)", idCandidates.length ? idCandidates : cols, pickDefault(["subject_id", "clinic_id"], idCandidates)));
+      const predPool = cols.filter((c) => !c.endsWith("_id"));
+      const defPreds = new Set(["time", "group", "covariate", "treatment", "baseline_score"].filter((c) => predPool.includes(c)).slice(0, 3));
+      htmlParts.push(makeCheckPills("predictors", "Fixed-Effect Predictors", predPool, defPreds));
+      htmlParts.push(makeSelectField("opt_random_slope", "Optional Random Slope Variable", numCols, "", true));
+      htmlParts.push(`<div class="field"><label class="checkbox-inline"><input type="checkbox" id="opt_interactions" /> Include fixed-effect interactions</label></div>`);
+    } else if (type === "glm") {
+      htmlParts.push(makeSelectField("opt_outcome", "Outcome Variable (Y)", numCols, pickDefault(["remission", "healthcare_cost", "adverse_events", "binary_success"], numCols)));
+      const predPool = cols.filter((c) => !c.endsWith("_id"));
+      const defPreds = new Set(["treatment", "age", "baseline_score", "time", "group"].filter((c) => predPool.includes(c)).slice(0, 3));
+      htmlParts.push(makeCheckPills("predictors", "Predictors", predPool, defPreds));
+      htmlParts.push(`
+        <div class="field-row">
+          ${makeSelectField("opt_glm_family", "Distribution Family", [
+            { value: "binomial", label: "Binomial (Binary / Logistic)" },
+            { value: "poisson", label: "Poisson (Counts)" },
+            { value: "negative_binomial", label: "Negative Binomial (Overdispersed)" },
+            { value: "gamma", label: "Gamma (Positive Skewed)" },
+            { value: "inverse_gaussian", label: "Inverse Gaussian (Heavy Right Skew)" },
+            { value: "tweedie", label: "Tweedie (Zero-Mass + Skewed)" },
+            { value: "gaussian", label: "Gaussian (Normal)" },
+          ], "binomial")}
+          ${makeSelectField("opt_glm_link", "Link Function", [
+            { value: "auto", label: "Canonical (Auto)" },
+            { value: "logit", label: "Logit" },
+            { value: "probit", label: "Probit" },
+            { value: "cloglog", label: "Complementary Log-Log" },
+            { value: "log", label: "Log" },
+            { value: "identity", label: "Identity" },
+            { value: "inverse", label: "Inverse" },
+          ], "auto")}
+        </div>
+        <div class="field-row">
+          <div class="field"><label for="opt_tweedie_power">Tweedie Power (p ∈ [1, 2])</label><input id="opt_tweedie_power" type="number" step="0.1" min="1.0" max="2.0" value="1.5" /></div>
+          <div class="field"><label for="opt_nb_alpha">NB Dispersion (α)</label><input id="opt_nb_alpha" type="number" step="0.2" min="0.05" max="20" value="1.0" /></div>
+        </div>`);
+    } else if (type === "ordinal_reg" || type === "multinomial_logit") {
+      htmlParts.push(makeSelectField("opt_outcome", type === "ordinal_reg" ? "Ordered Outcome (e.g., Likert 1–5)" : "Categorical Outcome (≥ 3 classes)", cols.filter((c) => !c.endsWith("_id")), pickDefault(type === "ordinal_reg" ? ["improvement_ordinal"] : ["treatment", "improvement_ordinal"], cols)));
+      const predPool = cols.filter((c) => !c.endsWith("_id"));
+      const defPreds = new Set(["treatment", "baseline_score", "age"].filter((c) => predPool.includes(c)).slice(0, 2));
+      htmlParts.push(makeCheckPills("predictors", "Predictors", predPool, defPreds));
+      if (type === "ordinal_reg") {
+        htmlParts.push(
+          makeSelectField("opt_ordinal_link", "Link Function", [
+            { value: "logit", label: "Logit (Proportional Odds)" },
+            { value: "probit", label: "Probit (Ordered Probit)" },
+          ])
+        );
+      }
+    } else if (type === "zero_inflated") {
+      htmlParts.push(makeSelectField("opt_outcome", "Zero-Inflated Count Outcome", numCols, pickDefault(["adverse_events"], numCols)));
+      const predPool = cols.filter((c) => !c.endsWith("_id"));
+      const defPreds = new Set(["treatment", "age"].filter((c) => predPool.includes(c)));
+      htmlParts.push(makeCheckPills("predictors", "Count-Model Predictors", predPool, defPreds));
+      htmlParts.push(
+        makeSelectField("opt_zi_dist", "Count Distribution", [
+          { value: "poisson", label: "Zero-Inflated Poisson (ZIP)" },
+          { value: "negative_binomial", label: "Zero-Inflated Negative Binomial (ZINB)" },
+        ])
+      );
+    } else if (type === "gee") {
+      htmlParts.push(makeSelectField("opt_outcome", "Outcome Variable", numCols, pickDefault(["binary_success", "outcome", "remission"], numCols)));
+      htmlParts.push(makeSelectField("opt_cluster_var", "Cluster / Subject ID", idCandidates.length ? idCandidates : cols, pickDefault(["subject_id", "clinic_id"], idCandidates)));
+      const predPool = cols.filter((c) => !c.endsWith("_id"));
+      const defPreds = new Set(["time", "group", "covariate", "treatment", "age"].filter((c) => predPool.includes(c)).slice(0, 3));
+      htmlParts.push(makeCheckPills("predictors", "Population-Averaged Predictors", predPool, defPreds));
+      htmlParts.push(`
+        <div class="field-row">
+          ${makeSelectField("opt_glm_family", "Distribution Family", [
+            { value: "binomial", label: "Binomial (Logistic)" },
+            { value: "gaussian", label: "Gaussian (Continuous)" },
+            { value: "poisson", label: "Poisson (Counts)" },
+            { value: "gamma", label: "Gamma (Positive Skewed)" },
+          ], "binomial")}
+          ${makeSelectField("opt_gee_cov", "Working Correlation", [
+            { value: "exchangeable", label: "Exchangeable" },
+            { value: "ar1", label: "AR(1) Autoregressive" },
+            { value: "independence", label: "Independence" },
+          ], "exchangeable")}
+        </div>`);
+    }
+
+    dynamicFields.innerHTML = htmlParts.join("");
+  }
+
+  function checkedValues(name) {
+    return Array.from(dynamicFields.querySelectorAll(`input[name="${name}"]:checked`)).map((el) => el.value);
+  }
+
+  function valOf(id) {
+    const el = document.getElementById(id);
+    return el ? el.value : null;
+  }
+
+  function buildAnalyzePayload() {
+    const type = analysisSelect.value;
+    const payload = {
+      dataset_id: state.dataset.dataset_id,
+      analysis_type: type,
+      alpha: parseFloat(document.getElementById("analyze_alpha").value) || 0.05,
+    };
+
+    const outcome = valOf("opt_outcome");
+    if (outcome) payload.outcome = outcome;
+    const groupVar = valOf("opt_group_var");
+    if (groupVar) payload.group_var = groupVar;
+    const var1 = valOf("opt_var1");
+    if (var1) payload.var1 = var1;
+    const var2 = valOf("opt_var2");
+    if (var2) payload.var2 = var2;
+    const clusterVar = valOf("opt_cluster_var");
+    if (clusterVar) payload.cluster_var = clusterVar;
+    const randSlope = valOf("opt_random_slope");
+    if (randSlope) payload.random_slope_var = randSlope;
+    const weightVar = valOf("opt_weight_var");
+    if (weightVar) payload.weight_var = weightVar;
+
+    const outcomes = checkedValues("outcomes");
+    if (outcomes.length) payload.outcomes = outcomes;
+    const predictors = checkedValues("predictors").filter((p) => p !== outcome);
+    if (predictors.length) payload.predictors = predictors;
+    const catPreds = checkedValues("categorical_predictors").filter((p) => p !== outcome);
+    if (catPreds.length) payload.categorical_predictors = catPreds;
+    const covs = checkedValues("covariates").filter((p) => p !== outcome);
+    if (covs.length) payload.covariates = covs;
+    const items = checkedValues("items");
+    if (items.length) payload.items = items;
+
+    const eqVar = document.getElementById("opt_equal_var");
+    if (eqVar) payload.equal_var = eqVar.checked;
+    const inter = document.getElementById("opt_interactions");
+    if (inter) payload.include_interactions = inter.checked;
+    if (valOf("opt_mu0") !== null) payload.mu0 = parseFloat(valOf("opt_mu0"));
+    if (valOf("opt_corr_method")) payload.corr_method = valOf("opt_corr_method");
+    if (valOf("opt_ss_type")) payload.ss_type = parseInt(valOf("opt_ss_type"), 10);
+    if (valOf("opt_posthoc")) payload.posthoc = valOf("opt_posthoc");
+    if (valOf("opt_robust_norm")) payload.robust_norm = valOf("opt_robust_norm");
+    if (valOf("opt_quantiles")) {
+      const qs = valOf("opt_quantiles")
+        .split(",")
+        .map((s) => parseFloat(s.trim()))
+        .filter((n) => !Number.isNaN(n) && n > 0 && n < 1);
+      if (qs.length) payload.quantiles = qs;
+    }
+    if (valOf("opt_glm_family")) payload.glm_family = valOf("opt_glm_family");
+    if (valOf("opt_glm_link")) payload.glm_link = valOf("opt_glm_link");
+    if (valOf("opt_tweedie_power")) payload.tweedie_var_power = parseFloat(valOf("opt_tweedie_power"));
+    if (valOf("opt_nb_alpha")) payload.nb_alpha = parseFloat(valOf("opt_nb_alpha"));
+    if (valOf("opt_ordinal_link")) payload.ordinal_link = valOf("opt_ordinal_link");
+    if (valOf("opt_zi_dist")) payload.zero_inflated_dist = valOf("opt_zi_dist");
+    if (valOf("opt_gee_cov")) payload.gee_cov_struct = valOf("opt_gee_cov");
+
+    return payload;
+  }
+
+  async function renderResults(payload, bundle) {
+    const { result, tables } = bundle;
+    document.getElementById("analyze-empty-state").classList.add("hidden");
+    document.getElementById("analyze-results-wrap").classList.remove("hidden");
+
+    // KPIs
+    const kpiGrid = document.getElementById("analyze-kpi-grid");
+    kpiGrid.innerHTML = result.kpis
+      .map(
+        (k, idx) => `
+        <div class="card kpi-card ${idx === 0 ? "kpi-primary" : ""}">
+          <span class="kpi-label">${escapeHtml(k.label)}</span>
+          <span class="kpi-value">${escapeHtml(k.value)}</span>
+          <span class="kpi-sub">${escapeHtml(k.sub)}</span>
+        </div>`
+      )
+      .join("");
+
+    // Design Bridge bar
+    const bridgeBar = document.getElementById("design-bridge-bar");
+    if (result.design_bridge) {
+      bridgeBar.classList.remove("hidden");
+      document.getElementById("bridge-desc").textContent = ` ${result.design_bridge.effect_label} at N = ${result.design_bridge.total_n.toLocaleString()}`;
+    } else {
+      bridgeBar.classList.add("hidden");
+    }
+
+    // Notes
+    const notesEl = document.getElementById("analyze-notes");
+    notesEl.innerHTML = "";
+    if (result.notes && result.notes.length) {
+      notesEl.classList.remove("hidden");
+      for (const n of result.notes) {
+        const div = document.createElement("div");
+        div.className = "note-item";
+        div.textContent = n;
+        notesEl.appendChild(div);
+      }
+    } else {
+      notesEl.classList.add("hidden");
+    }
+
+    // Assumptions
+    const assumpCard = document.getElementById("analyze-assumptions-card");
+    const assumpList = document.getElementById("analyze-assumptions-list");
+    if (result.assumptions && result.assumptions.length) {
+      assumpCard.classList.remove("hidden");
+      assumpList.innerHTML = result.assumptions
+        .map(
+          (a) => `
+          <div class="assumption-item status-${escapeHtml(a.status)}">
+            <div class="assumption-head">
+              <span>${escapeHtml(a.name)}</span>
+              <span>${escapeHtml(a.statistic)}${a.p_value != null ? ` (p = ${a.p_value < 0.001 ? "<.001" : a.p_value.toFixed(3)})` : ""}</span>
+            </div>
+            <div class="muted small">${escapeHtml(a.detail)}</div>
+          </div>`
+        )
+        .join("");
+    } else {
+      assumpCard.classList.add("hidden");
+    }
+
+    // Plot preview
+    const plotCard = document.getElementById("analyze-plot-card");
+    const plotBox = document.getElementById("analyze-plot-box");
+    if (result.plot_data) {
+      plotCard.classList.remove("hidden");
+      plotBox.innerHTML = '<p class="muted">Rendering publication figure…</p>';
+      try {
+        plotBox.innerHTML = await fetchAnalysisPlotSvgText(payload);
+      } catch (err) {
+        plotBox.innerHTML = `<p class="alert alert-error">${escapeHtml(err.message)}</p>`;
+      }
+    } else {
+      plotCard.classList.add("hidden");
+    }
+
+    // Narrative & Tables
+    document.getElementById("analyze-narrative-text").textContent = result.narrative;
+    document.getElementById("analyze-table-html").innerHTML = tables.html;
+    document.getElementById("analyze-table-markdown").textContent = tables.markdown;
+    document.getElementById("analyze-table-latex").textContent = tables.latex;
+  }
+
+  async function executeCurrent() {
+    analyzeErr.classList.add("hidden");
+    if (!state.dataset) return;
+    const btn = document.getElementById("run-analyze-btn");
+    btn.disabled = true;
+    btn.textContent = "Computing…";
+    try {
+      const payload = buildAnalyzePayload();
+      const bundle = await runAnalyzeModel(payload);
+      state.lastPayload = payload;
+      state.lastBundle = bundle;
+      await renderResults(payload, bundle);
+      if (onResultUpdated) onResultUpdated(payload, bundle);
+    } catch (err) {
+      analyzeErr.textContent = err.message;
+      analyzeErr.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Run Analysis";
+    }
+  }
+
+  // Event listeners
+  analysisSelect.addEventListener("change", renderDynamicFields);
+
+  document.getElementById("analyze-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    executeCurrent();
+  });
+
+  document.getElementById("toggle-inspector-btn").addEventListener("click", () => {
+    inspector.classList.toggle("hidden");
+  });
+
+  document.getElementById("dataset-file-input").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    dsUploadErr.classList.add("hidden");
+    try {
+      const summary = await uploadDatasetFile(file);
+      await refreshDatasetDropdown(summary.dataset_id);
+      renderDatasetBar(summary);
+    } catch (err) {
+      dsUploadErr.textContent = err.message;
+      dsUploadErr.classList.remove("hidden");
+    } finally {
+      e.target.value = "";
+    }
+  });
+
+  document.getElementById("load-sample-clinical").addEventListener("click", async () => {
+    const summary = await loadSampleDataset("clinical_trial");
+    await refreshDatasetDropdown(summary.dataset_id);
+    renderDatasetBar(summary);
+  });
+
+  document.getElementById("load-sample-longitudinal").addEventListener("click", async () => {
+    const summary = await loadSampleDataset("longitudinal_growth");
+    await refreshDatasetDropdown(summary.dataset_id);
+    renderDatasetBar(summary);
+  });
+
+  dsSelect.addEventListener("change", async () => {
+    const summary = await fetchDatasetSummary(dsSelect.value);
+    renderDatasetBar(summary);
+  });
+
+  // Table tabs
+  const copyTblBtn = document.getElementById("copy-analyze-table-btn");
+  document.querySelectorAll("[data-analyze-tab]").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      document.querySelectorAll("[data-analyze-tab]").forEach((p) => p.classList.remove("active"));
+      pill.classList.add("active");
+      state.activeTableTab = pill.dataset.analyzeTab;
+      document.getElementById("analyze-table-html").classList.toggle("hidden", state.activeTableTab !== "html");
+      document.getElementById("analyze-table-markdown").classList.toggle("hidden", state.activeTableTab !== "markdown");
+      document.getElementById("analyze-table-latex").classList.toggle("hidden", state.activeTableTab !== "latex");
+      const labels = { html: "Copy APA Table (Word / Docs)", markdown: "Copy Markdown Table", latex: "Copy LaTeX Code" };
+      copyTblBtn.textContent = labels[state.activeTableTab];
+    });
+  });
+
+  function flash(btn) {
+    const orig = btn.textContent;
+    btn.textContent = "Copied!";
+    setTimeout(() => {
+      btn.textContent = orig;
+    }, 1400);
+  }
+
+  document.getElementById("copy-analyze-narrative-btn").addEventListener("click", async (e) => {
+    if (!state.lastBundle) return;
+    await navigator.clipboard.writeText(state.lastBundle.result.narrative);
+    flash(e.currentTarget);
+  });
+
+  copyTblBtn.addEventListener("click", async (e) => {
+    if (!state.lastBundle) return;
+    const { tables } = state.lastBundle;
+    if (state.activeTableTab === "html" && window.ClipboardItem) {
+      try {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([tables.html], { type: "text/html" }),
+            "text/plain": new Blob([tables.markdown], { type: "text/plain" }),
+          }),
+        ]);
+      } catch {
+        await navigator.clipboard.writeText(tables.html);
+      }
+    } else if (state.activeTableTab === "markdown") {
+      await navigator.clipboard.writeText(tables.markdown);
+    } else {
+      await navigator.clipboard.writeText(tables.latex);
+    }
+    flash(e.currentTarget);
+  });
+
+  // Export & Design bridge buttons
+  document.getElementById("analyze-dl-svg").addEventListener("click", () => {
+    if (state.lastPayload) downloadAnalysisPlot(state.lastPayload, "svg");
+  });
+  document.getElementById("analyze-dl-png").addEventListener("click", () => {
+    if (state.lastPayload) downloadAnalysisPlot(state.lastPayload, "png", 300);
+  });
+  document.getElementById("analyze-dl-html").addEventListener("click", () => {
+    if (state.lastPayload) downloadAnalysisReport(state.lastPayload, "html");
+  });
+  document.getElementById("analyze-dl-tex").addEventListener("click", () => {
+    if (state.lastPayload) downloadAnalysisReport(state.lastPayload, "tex");
+  });
+
+  document.getElementById("bridge-sensitivity-btn").addEventListener("click", () => {
+    if (state.lastBundle?.result.design_bridge && onSendToDesign) {
+      onSendToDesign(state.lastBundle.result.design_bridge, "sensitivity");
+    }
+  });
+  document.getElementById("bridge-posthoc-btn").addEventListener("click", () => {
+    if (state.lastBundle?.result.design_bridge && onSendToDesign) {
+      onSendToDesign(state.lastBundle.result.design_bridge, "post_hoc");
+    }
+  });
+
+  // Seed default clinical trial sample so the workbench is immediately ready
+  const initialSummary = await loadSampleDataset("clinical_trial");
+  await refreshDatasetDropdown(initialSummary.dataset_id);
+  renderDatasetBar(initialSummary);
+}

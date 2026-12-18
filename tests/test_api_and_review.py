@@ -90,4 +90,4 @@ def test_validation_errors():
 def test_analyze_roadmap_endpoint():
     resp = client.get("/api/analyze/status")
     assert resp.status_code == 200
-    assert resp.json()["status"] == "planned"
+    assert resp.json()["status"] == "active"

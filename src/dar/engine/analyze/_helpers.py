@@ -1,0 +1,179 @@
+"""Shared statistical formatting, formula quoting, and assumption utilities."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+from dar.engine.analyze.models import AssumptionCheck
+
+
+def q(col: str) -> str:
+    """Safely quote a column name for Patsy/Formulaic formulas."""
+    escaped = col.replace("\\", "\\\\").replace('"', '\\"')
+    return f'Q("{escaped}")'
+
+
+def fmt_p(p: float | None) -> str:
+    """Format a p-value in APA 7th style."""
+    if p is None or not math.isfinite(p):
+        return "—"
+    if p < 0.001:
+        return "< .001"
+    s = f"{p:.3f}"
+    return s[1:] if s.startswith("0.") else s
+
+
+def fmt_num(val: float | None, digits: int = 3) -> str:
+    if val is None or not math.isfinite(val):
+        return "—"
+    return f"{val:.{digits}f}"
+
+
+def require_columns(df: pd.DataFrame, cols: list[str]) -> None:
+    missing = [c for c in cols if c not in df.columns]
+    if missing:
+        raise ValueError(f"Column(s) not found in dataset: {', '.join(missing)}")
+
+
+def coerce_numeric(series: pd.Series, name: str) -> pd.Series:
+    num = pd.to_numeric(series, errors="coerce")
+    if num.notna().sum() == 0:
+        raise ValueError(f"Column '{name}' does not contain usable numeric values.")
+    return num
+
+
+def shapiro_check(values: np.ndarray, label: str = "Normality (Shapiro–Wilk)") -> AssumptionCheck:
+    clean = values[np.isfinite(values)]
+    if len(clean) < 3:
+        return AssumptionCheck(
+            name=label,
+            statistic="—",
+            p_value=None,
+            status="info",
+            detail="Fewer than 3 observations; Shapiro–Wilk skipped.",
+        )
+    if len(clean) > 5000:
+        rng = np.random.default_rng(0)
+        clean = rng.choice(clean, size=5000, replace=False)
+    w_stat, p_val = stats.shapiro(clean)
+    status = "ok" if p_val >= 0.05 else "warning"
+    detail = (
+        "No strong departure from normality detected."
+        if status == "ok"
+        else "Significant departure from normality (p < .05); consider robust or non-parametric methods."
+    )
+    return AssumptionCheck(
+        name=label,
+        statistic=f"W = {w_stat:.4f}",
+        p_value=float(p_val),
+        status=status,
+        detail=detail,
+    )
+
+
+def levene_check(groups: list[np.ndarray], label: str = "Homogeneity of Variance (Levene / Brown–Forsythe)") -> AssumptionCheck:
+    valid = [g[np.isfinite(g)] for g in groups if len(g[np.isfinite(g)]) >= 2]
+    if len(valid) < 2:
+        return AssumptionCheck(
+            name=label,
+            statistic="—",
+            p_value=None,
+            status="info",
+            detail="Need at least 2 groups with ≥ 2 observations each.",
+        )
+    stat, p_val = stats.levene(*valid, center="median")
+    status = "ok" if p_val >= 0.05 else "warning"
+    detail = (
+        "Group variances appear reasonably homogeneous."
+        if status == "ok"
+        else "Heteroscedasticity detected (p < .05); prefer Welch's test, Games–Howell, or WLS/HC3."
+    )
+    return AssumptionCheck(
+        name=label,
+        statistic=f"F = {stat:.3f}",
+        p_value=float(p_val),
+        status=status,
+        detail=detail,
+    )
+
+
+def holm_adjust(p_values: list[float]) -> list[float]:
+    """Holm-Bonferroni step-down p-value adjustment."""
+    m = len(p_values)
+    if m == 0:
+        return []
+    indexed = sorted(enumerate(p_values), key=lambda x: x[1])
+    adjusted = [0.0] * m
+    running_max = 0.0
+    for rank, (orig_idx, p) in enumerate(indexed):
+        adj = min(1.0, (m - rank) * p)
+        running_max = max(running_max, adj)
+        adjusted[orig_idx] = running_max
+    return adjusted
+
+
+def is_categorical_col(df: pd.DataFrame, col: str, explicit_cats: list[str]) -> bool:
+    if col in explicit_cats:
+        return True
+    ser = df[col]
+    return not pd.api.types.is_numeric_dtype(ser) or pd.api.types.is_bool_dtype(ser)
+
+
+def build_formula_rhs(
+    df: pd.DataFrame,
+    predictors: list[str],
+    categorical_predictors: list[str],
+    include_interactions: bool = False,
+) -> str:
+    terms: list[str] = []
+    for col in predictors:
+        if is_categorical_col(df, col, categorical_predictors):
+            terms.append(f"C({q(col)}, Sum)")
+        else:
+            terms.append(q(col))
+    if not terms:
+        return "1"
+    if include_interactions and len(terms) >= 2:
+        # Include all main effects + pairwise interactions (avoiding explosion for >5 terms)
+        if len(terms) <= 4:
+            return " * ".join(terms)
+        pairs = [f"{terms[i]}:{terms[j]}" for i in range(len(terms)) for j in range(i + 1, len(terms))]
+        return " + ".join(terms + pairs)
+    return " + ".join(terms)
+
+
+def build_treatment_rhs(
+    df: pd.DataFrame,
+    predictors: list[str],
+    categorical_predictors: list[str],
+    include_interactions: bool = False,
+) -> str:
+    """Treatment-coded formula RHS (intuitive reference-level regression coefficients)."""
+    terms: list[str] = []
+    for col in predictors:
+        if is_categorical_col(df, col, categorical_predictors):
+            terms.append(f"C({q(col)})")
+        else:
+            terms.append(q(col))
+    if not terms:
+        return "1"
+    if include_interactions and len(terms) >= 2:
+        if len(terms) <= 4:
+            return " * ".join(terms)
+        pairs = [f"{terms[i]}:{terms[j]}" for i in range(len(terms)) for j in range(i + 1, len(terms))]
+        return " + ".join(terms + pairs)
+    return " + ".join(terms)
+
+
+def clean_term_name(raw: str) -> str:
+    """Prettify Patsy Q("col") and C(Q("col"), Sum)[S.Level] labels for APA tables."""
+    s = raw
+    s = s.replace('C(Q("', "").replace('"), Sum)', "").replace('")', "")
+    s = s.replace('Q("', "")
+    s = s.replace("[T.", " [").replace("[S.", " [")
+    return s

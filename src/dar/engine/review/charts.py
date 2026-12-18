@@ -165,3 +165,100 @@ def render_power_curve(
         fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight")
     plt.close(fig)
     return buf.getvalue()
+
+
+def render_analysis_plot(
+    plot_data: dict,
+    fmt: Literal["svg", "png"] = "svg",
+    dpi: int = 300,
+) -> bytes:
+    """Render publication-grade group-mean, coefficient forest, or scatter figures."""
+    ptype = plot_data.get("type")
+    fig, ax = plt.subplots(figsize=(7.2, 4.4), dpi=dpi if fmt == "png" else 120)
+    fig.patch.set_facecolor("white")
+    ax.set_facecolor("white")
+
+    if ptype == "group_means":
+        groups = plot_data.get("groups", [])
+        xs = list(range(len(groups)))
+        means = [g["mean"] for g in groups]
+        yerr_low = [max(0.0, g["mean"] - g["ci_low"]) for g in groups]
+        yerr_high = [max(0.0, g["ci_high"] - g["mean"]) for g in groups]
+        labels = [f"{g['label']}\n(n={g['n']})" for g in groups]
+
+        ax.errorbar(
+            xs,
+            means,
+            yerr=[yerr_low, yerr_high],
+            fmt="o",
+            color=PRIMARY_COLOR,
+            ecolor="#334155",
+            elinewidth=1.8,
+            capsize=6,
+            markersize=8,
+            zorder=4,
+        )
+        ax.set_xticks(xs)
+        ax.set_xticklabels(labels, fontsize=9.5)
+        ax.set_ylabel(plot_data.get("y_label", "Value"), fontsize=10, fontweight="semibold", color="#0F172A")
+        ax.grid(axis="y", linestyle="-", linewidth=0.5, color="#E2E8F0")
+
+    elif ptype == "coefficients":
+        terms = plot_data.get("terms", [])
+        if terms:
+            ys = list(range(len(terms)))[::-1]
+            ests = [t["estimate"] for t in terms]
+            err_lo = [max(0.0, t["estimate"] - t["ci_low"]) for t in terms]
+            err_hi = [max(0.0, t["ci_high"] - t["estimate"]) for t in terms]
+            ref = plot_data.get("ref_line", 0.0)
+            ax.axvline(ref, color="#B91C1C", linestyle="--", linewidth=1.1, alpha=0.75, zorder=2)
+            ax.errorbar(
+                ests,
+                ys,
+                xerr=[err_lo, err_hi],
+                fmt="o",
+                color=PRIMARY_COLOR,
+                ecolor="#334155",
+                elinewidth=1.6,
+                capsize=4,
+                markersize=6.5,
+                zorder=4,
+            )
+            ax.set_yticks(ys)
+            ax.set_yticklabels([t["label"] for t in terms], fontsize=9)
+            ax.set_xlabel(plot_data.get("x_label", "Estimate (95% CI)"), fontsize=10, fontweight="semibold", color="#0F172A")
+            ax.grid(axis="x", linestyle="-", linewidth=0.5, color="#E2E8F0")
+
+    elif ptype == "scatter":
+        pts = plot_data.get("points", [])
+        xs = [p["x"] for p in pts]
+        ys = [p["y"] for p in pts]
+        ax.scatter(xs, ys, color=PRIMARY_COLOR, alpha=0.62, edgecolor="white", linewidth=0.5, s=34, zorder=3)
+        trend = plot_data.get("trendline", [])
+        if len(trend) == 2:
+            ax.plot(
+                [trend[0]["x"], trend[1]["x"]],
+                [trend[0]["y"], trend[1]["y"]],
+                color="#B91C1C",
+                linewidth=2.0,
+                zorder=4,
+            )
+        ax.set_xlabel(plot_data.get("x_label", "X"), fontsize=10, fontweight="semibold", color="#0F172A")
+        ax.set_ylabel(plot_data.get("y_label", "Y"), fontsize=10, fontweight="semibold", color="#0F172A")
+        ax.grid(axis="both", linestyle="-", linewidth=0.5, color="#E2E8F0")
+
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.spines["left"].set_color("#334155")
+    ax.spines["bottom"].set_color("#334155")
+    ax.set_title(plot_data.get("title", "Analysis Figure"), loc="left", fontsize=11.5, fontweight="bold", color="#0F172A", pad=12)
+
+    fig.tight_layout()
+    buf = io.BytesIO()
+    if fmt == "svg":
+        fig.savefig(buf, format="svg", bbox_inches="tight")
+    else:
+        fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight")
+    plt.close(fig)
+    return buf.getvalue()
+

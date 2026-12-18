@@ -23,7 +23,6 @@
         </button>
         <button class="pillar-tab" data-pillar="analyze" type="button">
           <span class="pillar-num">2</span> Analyze
-          <span class="badge-muted">Phase 2</span>
         </button>
         <button class="pillar-tab" data-pillar="review" type="button">
           <span class="pillar-num">3</span> Review
@@ -306,17 +305,151 @@
       </div>
     </section>
 
-    <!-- ==================== PILLAR 2: ANALYZE (PHASE 2) ==================== -->
+    <!-- ==================== PILLAR 2: ANALYZE ==================== -->
     <section id="pillar-analyze" class="pillar-view">
-      <div class="card roadmap-card">
-        <span class="badge-accent">Phase 2 — Upcoming</span>
-        <h2>Analyze: SPSS-Style Statistical Suite</h2>
-        <p class="muted">
-          The statistical analysis workspace will import CSV, Excel, and native SPSS <code>.sav</code> files
-          (preserving variable and value labels) and connect seamlessly to both Design (post-hoc &amp; sensitivity power)
-          and Review (APA tables &amp; publication figures).
-        </p>
-        <ul id="analyze-roadmap-list" class="roadmap-list"></ul>
+      <div class="section-header">
+        <div>
+          <h2>Statistical Analysis Workbench</h2>
+          <p class="muted">Import CSV, Excel, SPSS (<code>.sav</code>), SAS (<code>.sas7bdat</code>/<code>.xpt</code>), or Stata (<code>.dta</code>) files—from classic SPSS tests to MixedLM, MANOVA, Robust, Quantile, and Generalized models.</p>
+        </div>
+        <div class="btn-group">
+          <label class="btn btn-primary btn-sm file-upload-btn">
+            Upload Dataset…
+            <input type="file" id="dataset-file-input" accept=".csv,.tsv,.xlsx,.xls,.sav,.zsav,.dta,.sas7bdat,.xpt" hidden />
+          </label>
+          <button type="button" class="btn btn-secondary btn-sm" id="load-sample-clinical">Sample: Clinical Trial</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="load-sample-longitudinal">Sample: Longitudinal Panel</button>
+        </div>
+      </div>
+
+      <!-- Active Dataset Bar & Collapsible Inspector -->
+      <div class="card dataset-bar">
+        <div class="dataset-bar-header">
+          <div>
+            <strong id="ds-name">Loading sample dataset…</strong>
+            <span class="muted small" id="ds-meta"></span>
+          </div>
+          <div class="btn-group">
+            <select id="dataset-select" class="compact-select" aria-label="Active dataset"></select>
+            <button type="button" class="btn btn-ghost btn-sm" id="toggle-inspector-btn">Inspect Variables &amp; Data</button>
+          </div>
+        </div>
+        <div id="ds-upload-error" class="alert alert-error hidden" role="alert"></div>
+        <div id="dataset-inspector" class="inspector-drawer hidden">
+          <div class="inspector-grid">
+            <div>
+              <h4 class="inspector-title">Variables &amp; Metadata Labels</h4>
+              <div class="table-scroll" id="ds-variables-table"></div>
+            </div>
+            <div>
+              <h4 class="inspector-title">Data Preview (First 12 Rows)</h4>
+              <div class="table-scroll" id="ds-preview-table"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="workbench-grid" style="margin-top: 16px;">
+        <!-- Left Config Panel -->
+        <aside class="card config-panel">
+          <form id="analyze-form" novalidate>
+            <div class="field">
+              <label for="analysis_type">Statistical Model / Test</label>
+              <select id="analysis_type"></select>
+            </div>
+
+            <!-- Dynamic variable & option fields rendered by analyze.js -->
+            <div id="analyze-dynamic-fields"></div>
+
+            <div class="field">
+              <label for="analyze_alpha">Significance Level (α)</label>
+              <input id="analyze_alpha" type="number" step="0.005" min="0.001" max="0.25" value="0.05" />
+            </div>
+
+            <div id="analyze-error" class="alert alert-error hidden" role="alert"></div>
+
+            <button type="submit" class="btn btn-primary btn-full" id="run-analyze-btn">Run Analysis</button>
+          </form>
+        </aside>
+
+        <!-- Right Results Panel -->
+        <div class="results-column">
+          <div id="analyze-empty-state" class="card">
+            <h3>Ready to Analyze</h3>
+            <p class="muted">Choose a statistical model on the left and click <strong>Run Analysis</strong> to generate APA tables, diagnostics, publication figures, and draft Results prose.</p>
+          </div>
+
+          <div id="analyze-results-wrap" class="results-column hidden">
+            <div class="kpi-grid" id="analyze-kpi-grid"></div>
+
+            <div id="design-bridge-bar" class="card bridge-bar hidden">
+              <div>
+                <strong>Connect to Design Pillar:</strong>
+                <span class="muted small" id="bridge-desc"></span>
+              </div>
+              <div class="btn-group">
+                <button type="button" class="btn btn-secondary btn-sm" id="bridge-sensitivity-btn">Run Sensitivity Power</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="bridge-posthoc-btn">Run Post-Hoc Power</button>
+              </div>
+            </div>
+
+            <div id="analyze-notes" class="notes-stack hidden"></div>
+
+            <div id="analyze-assumptions-card" class="card hidden">
+              <div class="card-header">
+                <h3>Assumptions &amp; Model Diagnostics</h3>
+              </div>
+              <div id="analyze-assumptions-list" class="assumptions-grid"></div>
+            </div>
+
+            <div id="analyze-plot-card" class="card hidden">
+              <div class="card-header">
+                <div>
+                  <h3>Statistical Figure</h3>
+                  <p class="muted small">Publication-grade vector preview rendered by the Python Review engine.</p>
+                </div>
+                <div class="btn-group">
+                  <button type="button" class="btn btn-secondary btn-sm" id="analyze-dl-svg">Export SVG</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="analyze-dl-png">Export 300-DPI PNG</button>
+                </div>
+              </div>
+              <div id="analyze-plot-box" class="svg-preview-box"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3>Draft APA Results Narrative</h3>
+                  <p class="muted small">Auto-generated summary of key statistics for manuscripts and reports.</p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="copy-analyze-narrative-btn">Copy Results Text</button>
+              </div>
+              <blockquote class="narrative-box" id="analyze-narrative-text"></blockquote>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3>APA Statistical Tables</h3>
+                  <p class="muted small">Copy directly into Word/Google Docs or export LaTeX (<code>booktabs</code>).</p>
+                </div>
+                <div class="tab-pills" role="tablist">
+                  <button type="button" class="tab-pill active" data-analyze-tab="html">APA Preview</button>
+                  <button type="button" class="tab-pill" data-analyze-tab="markdown">Markdown</button>
+                  <button type="button" class="tab-pill" data-analyze-tab="latex">LaTeX</button>
+                </div>
+              </div>
+              <div class="table-actions">
+                <button type="button" class="btn btn-secondary btn-sm" id="copy-analyze-table-btn">Copy APA Table (Word / Docs)</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="analyze-dl-html">Download HTML Report</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="analyze-dl-tex">Download .tex</button>
+              </div>
+              <div id="analyze-table-html" class="apa-preview"></div>
+              <pre id="analyze-table-markdown" class="code-block hidden"></pre>
+              <pre id="analyze-table-latex" class="code-block hidden"></pre>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -325,9 +458,13 @@
       <div class="section-header">
         <div>
           <h2>Review: Academic Export Studio</h2>
-          <p class="muted">Live publication-grade Matplotlib vector preview and manuscript export bundles synced from your current analysis.</p>
+          <p class="muted">Live publication-grade Matplotlib vector preview and manuscript export bundles synced from Design or Analyze.</p>
         </div>
         <div class="btn-group">
+          <div class="tab-pills" role="tablist" aria-label="Review source">
+            <button type="button" class="tab-pill active" data-review-source="design">From Design</button>
+            <button type="button" class="tab-pill" data-review-source="analyze">From Analyze</button>
+          </div>
           <button type="button" class="btn btn-primary btn-sm" id="review-dl-svg">Download Vector SVG</button>
           <button type="button" class="btn btn-secondary btn-sm" id="review-dl-png">Download 300-DPI PNG</button>
           <button type="button" class="btn btn-secondary btn-sm" id="review-dl-html">Download APA HTML</button>

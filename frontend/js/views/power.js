@@ -495,4 +495,32 @@ export async function initPowerWorkbench(onResultUpdated) {
   // Initial load
   updateVisibleFields(false);
   await runCalculation();
+
+  return {
+    applyBridgeSpec(spec, mode = "sensitivity") {
+      familySelect.value = spec.test_family;
+      state.mode = mode;
+      document.querySelectorAll(".mode-btn").forEach((b) => {
+        const active = b.dataset.mode === mode;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      updateVisibleFields(false);
+      totalNInput.value = spec.total_n;
+      esInput.value = spec.effect_size;
+      const ex = spec.extra_params || {};
+      if (ex.allocation_ratio !== undefined) document.getElementById("allocation_ratio").value = ex.allocation_ratio;
+      if (ex.num_groups !== undefined) {
+        if (spec.test_family === "anova_one_way") document.getElementById("anova_groups").value = ex.num_groups;
+        if (spec.test_family === "anova_factorial") document.getElementById("fact_cells").value = ex.num_groups;
+      }
+      if (ex.numerator_df !== undefined) {
+        if (spec.test_family === "anova_factorial") document.getElementById("fact_df1").value = ex.numerator_df;
+        if (spec.test_family === "chi_square") document.getElementById("chi_df").value = ex.numerator_df;
+      }
+      if (ex.num_predictors !== undefined) document.getElementById("num_predictors").value = ex.num_predictors;
+      if (ex.tested_predictors !== undefined) document.getElementById("tested_predictors").value = ex.tested_predictors;
+      runCalculation();
+    },
+  };
 }

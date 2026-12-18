@@ -1,23 +1,118 @@
-"""Analyze pillar placeholder routes (Phase 2: SPSS-style statistical analysis suite)."""
+"""Analyze pillar API routes: dataset workspace (CSV/XLSX/SPSS/SAS/Stata) & statistical execution."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, File, HTTPException, UploadFile
+from pydantic import BaseModel
+
+from dar.engine.analyze.datasets import (
+    DATASET_STORE,
+    SUPPORTED_EXTENSIONS,
+    build_sample_dataset,
+    load_dataset_from_bytes,
+    summarize_dataset,
+)
+from dar.engine.analyze.models import AnalysisResult, AnalyzeRequest, DatasetSummary
+from dar.engine.analyze.runner import ANALYSIS_CATALOG, run_analysis
+from dar.engine.review.tables import render_analysis_tables
 
 router = APIRouter(prefix="/api/analyze", tags=["Analyze"])
 
 
+class AnalyzeTablesPayload(BaseModel):
+    html: str
+    markdown: str
+    latex: str
+
+
+class AnalyzeBundleResponse(BaseModel):
+    result: AnalysisResult
+    tables: AnalyzeTablesPayload
+
+
 @router.get("/status")
 def analyze_status() -> dict:
-    """Return roadmap status for Phase 2 SPSS-style statistical analyses."""
+    """Return status and available modules for the Analyze pillar."""
     return {
-        "status": "planned",
-        "phase": 2,
-        "planned_modules": [
-            "Data import (.csv, .xlsx, SPSS .sav) with variable & value labels",
-            "Descriptives & assumption checks (Shapiro-Wilk, Levene, Mauchly, VIF)",
-            "Parametric & non-parametric tests (t-tests, ANOVA/ANCOVA/RM-ANOVA, Mann-Whitney, Kruskal-Wallis)",
-            "Correlation, OLS/logistic regression, reliability (Cronbach's alpha), and factor analysis",
-            "Post-hoc comparisons (Tukey HSD, Games-Howell, Holm-Bonferroni) & effect sizes",
+        "status": "active",
+        "supported_formats": sorted(SUPPORTED_EXTENSIONS.keys()),
+        "available_analyses": len(ANALYSIS_CATALOG),
+        "sample_datasets": [
+            {"id": "clinical_trial", "label": "Clinical Trial (N = 150, 15 clinics, Likert/counts/costs)"},
+            {"id": "longitudinal_growth", "label": "Longitudinal Panel (50 subjects × 4 waves = 200 rows)"},
         ],
     }
+
+
+@router.get("/catalog")
+def get_analysis_catalog() -> list[dict]:
+    """Return the full catalog of supported statistical analyses."""
+    return ANALYSIS_CATALOG
+
+
+@router.get("/datasets")
+def list_datasets() -> dict:
+    """List loaded workspace datasets and built-in sample datasets."""
+    return {
+        "loaded": DATASET_STORE.list_summaries(),
+        "samples": [
+            {"id": "clinical_trial", "label": "Clinical Trial (N = 150 · multi-model)"},
+            {"id": "longitudinal_growth", "label": "Longitudinal Panel (N = 200 · MixedLM / GEE)"},
+        ],
+        "supported_formats": sorted(SUPPORTED_EXTENSIONS.keys()),
+    }
+
+
+@router.post("/datasets/upload", response_model=DatasetSummary)
+async def upload_dataset(file: UploadFile = File(...)) -> DatasetSummary:
+    """Upload CSV, TSV, Excel (.xlsx), SPSS (.sav/.zsav), Stata (.dta), or SAS (.sas7bdat/.xpt)."""
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Missing filename.")
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    try:
+        ds = load_dataset_from_bytes(file.filename, content)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return DATASET_STORE.put(ds)
+
+
+@router.post("/datasets/sample/{sample_id}", response_model=DatasetSummary)
+def load_sample_dataset(sample_id: str) -> DatasetSummary:
+    """Load one of the built-in academic sample datasets into the local workspace."""
+    try:
+        ds = build_sample_dataset(sample_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return DATASET_STORE.put(ds)
+
+
+@router.get("/datasets/{dataset_id}", response_model=DatasetSummary)
+def get_dataset_summary(dataset_id: str) -> DatasetSummary:
+    """Retrieve variable metadata, SPSS/SAS/Stata labels, and row preview for a loaded dataset."""
+    try:
+        ds = DATASET_STORE.get(dataset_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return summarize_dataset(ds)
+
+
+@router.post("/run", response_model=AnalyzeBundleResponse)
+def execute_analysis(req: AnalyzeRequest) -> AnalyzeBundleResponse:
+    """Run any supported statistical model and return results + APA HTML/Markdown/LaTeX tables."""
+    try:
+        ds = DATASET_STORE.get(req.dataset_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    try:
+        result = run_analysis(ds, req)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    tables = render_analysis_tables(result)
+    return AnalyzeBundleResponse(
+        result=result,
+        tables=AnalyzeTablesPayload(html=tables.html, markdown=tables.markdown, latex=tables.latex),
+    )

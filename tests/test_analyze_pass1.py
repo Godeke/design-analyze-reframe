@@ -1,0 +1,213 @@
+"""Pass 1 integration & statistical accuracy tests: M1 Data (CSV/XLSX/SPSS/SAS/Stata), M2 Standard, M3 GLMs."""
+
+from __future__ import annotations
+
+import io
+import os
+import tempfile
+
+import pandas as pd
+import pyreadstat
+import pytest
+from fastapi.testclient import TestClient
+
+from dar.main import app
+
+client = TestClient(app)
+
+
+def _load_sample(sample_id: str) -> str:
+    resp = client.post(f"/api/analyze/datasets/sample/{sample_id}")
+    assert resp.status_code == 200
+    return resp.json()["dataset_id"]
+
+
+class TestM1DataWorkspaceFormats:
+    """Verify upload & metadata preservation for CSV, Excel, SPSS (.sav), Stata (.dta), and SAS (.xpt)."""
+
+    def _sample_df(self) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "grp": [1, 1, 1, 2, 2, 2],
+                "score": [10.5, 12.0, 11.2, 15.1, 16.4, 14.8],
+                "cov": [1.0, 2.0, 3.0, 1.5, 2.5, 3.5],
+            }
+        )
+
+    def test_csv_and_excel_uploads(self):
+        df = self._sample_df()
+        csv_bytes = df.to_csv(index=False).encode("utf-8")
+        r_csv = client.post("/api/analyze/datasets/upload", files={"file": ("study.csv", csv_bytes, "text/csv")})
+        assert r_csv.status_code == 200
+        assert r_csv.json()["source_format"] == "csv"
+        assert r_csv.json()["n_rows"] == 6
+
+        buf = io.BytesIO()
+        df.to_excel(buf, index=False, engine="openpyxl")
+        r_xlsx = client.post(
+            "/api/analyze/datasets/upload",
+            files={"file": ("study.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        )
+        assert r_xlsx.status_code == 200
+        assert r_xlsx.json()["source_format"] == "excel"
+        assert r_xlsx.json()["n_rows"] == 6
+
+    def test_spss_stata_sas_uploads_with_labels(self):
+        df = self._sample_df()
+        col_labels = {"grp": "Treatment Group", "score": "Outcome Score", "cov": "Baseline Covariate"}
+        val_labels = {"grp": {1: "Control", 2: "Intervention"}}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # SPSS .sav
+            sav_path = os.path.join(tmpdir, "study.sav")
+            pyreadstat.write_sav(df, sav_path, column_labels=col_labels, variable_value_labels=val_labels)
+            with open(sav_path, "rb") as f:
+                r_sav = client.post("/api/analyze/datasets/upload", files={"file": ("study.sav", f.read())})
+            assert r_sav.status_code == 200
+            sav_vars = {v["name"]: v for v in r_sav.json()["variables"]}
+            assert sav_vars["score"]["label"] == "Outcome Score"
+            assert sav_vars["grp"]["value_labels"].get("1") == "Control" or sav_vars["grp"]["value_labels"].get("1.0") == "Control"
+
+            # Stata .dta
+            dta_path = os.path.join(tmpdir, "study.dta")
+            pyreadstat.write_dta(df, dta_path, column_labels=col_labels, variable_value_labels=val_labels)
+            with open(dta_path, "rb") as f:
+                r_dta = client.post("/api/analyze/datasets/upload", files={"file": ("study.dta", f.read())})
+            assert r_dta.status_code == 200
+            assert r_dta.json()["source_format"] == "stata"
+            dta_vars = {v["name"]: v for v in r_dta.json()["variables"]}
+            assert dta_vars["score"]["label"] == "Outcome Score"
+
+            # SAS XPORT .xpt
+            xpt_path = os.path.join(tmpdir, "study.xpt")
+            pyreadstat.write_xport(df, xpt_path, column_labels=col_labels)
+            with open(xpt_path, "rb") as f:
+                r_xpt = client.post("/api/analyze/datasets/upload", files={"file": ("study.xpt", f.read())})
+            assert r_xpt.status_code == 200
+            assert r_xpt.json()["source_format"] == "sas_xport"
+            xpt_vars = {v["name"]: v for v in r_xpt.json()["variables"]}
+            assert xpt_vars["score"]["label"] == "Outcome Score"
+
+
+class TestM2StandardAnalyses:
+    def test_standard_parametric_and_nonparametric_suite(self):
+        ds_id = _load_sample("clinical_trial")
+
+        cases = [
+            {"analysis_type": "descriptives", "outcomes": ["baseline_score", "post_score"]},
+            {"analysis_type": "descriptives", "outcomes": ["post_score"], "group_var": "treatment"},
+            {"analysis_type": "t_independent", "outcome": "post_score", "group_var": "site", "equal_var": False},
+            {"analysis_type": "t_independent", "outcome": "post_score", "group_var": "site", "equal_var": True},
+            {"analysis_type": "t_paired", "var1": "post_score", "var2": "baseline_score"},
+            {"analysis_type": "t_one_sample", "outcome": "post_score", "mu0": 50.0},
+            {"analysis_type": "mann_whitney", "outcome": "post_score", "group_var": "site"},
+            {"analysis_type": "wilcoxon", "var1": "post_score", "var2": "baseline_score"},
+            {"analysis_type": "kruskal_wallis", "outcome": "post_score", "group_var": "treatment"},
+            {"analysis_type": "correlation", "var1": "baseline_score", "var2": "post_score", "corr_method": "pearson"},
+            {"analysis_type": "correlation", "var1": "baseline_score", "var2": "post_score", "corr_method": "spearman"},
+            {"analysis_type": "correlation", "var1": "baseline_score", "var2": "post_score", "corr_method": "kendall"},
+            {"analysis_type": "chi_square", "var1": "site", "var2": "remission"},
+            {"analysis_type": "reliability", "items": ["scale_item1", "scale_item2", "scale_item3", "scale_item4", "scale_item5"]},
+        ]
+
+        for cfg in cases:
+            resp = client.post("/api/analyze/run", json={"dataset_id": ds_id, **cfg})
+            assert resp.status_code == 200, f"Failed {cfg}: {resp.text}"
+            body = resp.json()
+            assert body["result"]["n_used"] > 0
+            assert len(body["result"]["tables"]) >= 1
+            assert "<table" in body["tables"]["html"]
+            assert "\\toprule" in body["tables"]["latex"]
+            assert len(body["result"]["narrative"]) > 20
+
+
+class TestM3GeneralLinearModels:
+    def test_ols_anova_ancova_manova_rlm_quantile_wls(self):
+        ds_id = _load_sample("clinical_trial")
+
+        # OLS with VIF + Design bridge
+        r_ols = client.post(
+            "/api/analyze/run",
+            json={"dataset_id": ds_id, "analysis_type": "ols", "outcome": "post_score", "predictors": ["baseline_score", "treatment", "age"]},
+        )
+        assert r_ols.status_code == 200
+        assert r_ols.json()["result"]["design_bridge"]["test_family"] == "regression_linear"
+
+        # Factorial ANCOVA Type III + Tukey / Games-Howell / Holm
+        for ph in ("tukey", "games_howell", "holm"):
+            r_aov = client.post(
+                "/api/analyze/run",
+                json={
+                    "dataset_id": ds_id,
+                    "analysis_type": "anova",
+                    "outcome": "post_score",
+                    "categorical_predictors": ["treatment", "site"],
+                    "covariates": ["baseline_score"],
+                    "ss_type": 3,
+                    "include_interactions": True,
+                    "posthoc": ph,
+                },
+            )
+            assert r_aov.status_code == 200
+            assert len(r_aov.json()["result"]["tables"]) == 2  # ANOVA + post-hoc
+
+        # MANOVA
+        r_man = client.post(
+            "/api/analyze/run",
+            json={"dataset_id": ds_id, "analysis_type": "manova", "outcomes": ["post_score", "biomarker_b"], "predictors": ["treatment", "baseline_score"]},
+        )
+        assert r_man.status_code == 200
+        assert "Pillai" in r_man.json()["tables"]["markdown"]
+
+        # Robust RLM (Huber & Tukey) should detect injected outliers
+        r_rlm = client.post(
+            "/api/analyze/run",
+            json={"dataset_id": ds_id, "analysis_type": "robust_lm", "outcome": "post_score", "predictors": ["baseline_score", "treatment"], "robust_norm": "tukey"},
+        )
+        assert r_rlm.status_code == 200
+        assert "Down-Weighted" in r_rlm.json()["result"]["kpis"][1]["label"]
+
+        # Quantile Regression
+        r_qr = client.post(
+            "/api/analyze/run",
+            json={"dataset_id": ds_id, "analysis_type": "quantile_reg", "outcome": "post_score", "predictors": ["baseline_score", "treatment"], "quantiles": [0.25, 0.50, 0.75]},
+        )
+        assert r_qr.status_code == 200
+        assert "τ = 0.50" in r_qr.json()["tables"]["markdown"]
+
+        # WLS (automatic FGLS)
+        r_wls = client.post(
+            "/api/analyze/run",
+            json={"dataset_id": ds_id, "analysis_type": "wls", "outcome": "post_score", "predictors": ["baseline_score", "treatment"]},
+        )
+        assert r_wls.status_code == 200
+
+    def test_mixed_lm_random_intercept_and_slope(self):
+        ds_id = _load_sample("longitudinal_growth")
+        payload = {
+            "dataset_id": ds_id,
+            "analysis_type": "mixed_lm",
+            "outcome": "outcome",
+            "cluster_var": "subject_id",
+            "predictors": ["time", "group", "covariate"],
+            "random_slope_var": "time",
+            "include_interactions": False,
+        }
+        resp = client.post("/api/analyze/run", json=payload)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert len(body["result"]["tables"]) == 2  # Fixed + Random variance components
+        assert "ICC" in body["result"]["narrative"]
+
+        # Verify Review SVG, PNG, and APA exports on this MixedLM model
+        svg = client.post("/api/review/analysis-plot?format=svg", json=payload)
+        assert svg.status_code == 200
+        assert "<svg" in svg.text
+
+        png = client.post("/api/review/analysis-plot?format=png&dpi=150", json=payload)
+        assert png.status_code == 200
+        assert png.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+        for fmt in ("html", "tex", "md"):
+            rep = client.post(f"/api/review/analysis-report?format={fmt}", json=payload)
+            assert rep.status_code == 200
