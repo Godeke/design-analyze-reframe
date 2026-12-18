@@ -315,7 +315,8 @@ body {
   gap: 10px;
 }
 
-.field label {
+.field > label:not(.checkbox-inline),
+.label-between > label {
   display: block;
   font-size: 12.5px;
   font-weight: 600;
@@ -877,31 +878,45 @@ input[type="range"] {
 .check-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  max-height: 155px;
+  gap: 7px;
+  max-height: 160px;
   overflow-y: auto;
-  padding: 6px;
+  padding: 8px;
   border: 1px solid var(--border);
   border-radius: 7px;
   background: var(--surface-subtle);
 }
 
+.field label.check-pill,
 .check-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
+  gap: 6px;
+  margin: 0;
+  padding: 5px 10px;
   border-radius: 6px;
   background: #ffffff;
   border: 1px solid var(--border-strong);
   font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: #1e293b;
   cursor: pointer;
   user-select: none;
+  transition: border-color 0.12s, background 0.12s;
 }
 
-.check-pill input {
+.check-pill:hover {
+  border-color: var(--primary);
+}
+
+.check-pill input[type="checkbox"] {
   margin: 0;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
   accent-color: var(--primary);
+  cursor: pointer;
 }
 
 .check-pill:has(input:checked) {
@@ -911,13 +926,25 @@ input[type="range"] {
   font-weight: 600;
 }
 
+.field label.checkbox-inline,
 .checkbox-inline {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
+  margin: 0;
   font-size: 12.5px;
   font-weight: 600;
+  line-height: 1.3;
   color: #1e293b;
+  cursor: pointer;
+}
+
+.checkbox-inline input[type="checkbox"] {
+  margin: 0;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  accent-color: var(--primary);
   cursor: pointer;
 }
 

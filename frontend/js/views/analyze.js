@@ -89,6 +89,13 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
   }
   analysisSelect.value = "anova";
 
+  function getNumericCols() {
+    if (!state.dataset) return [];
+    return state.dataset.variables
+      .filter((v) => v.inferred_type === "numeric" || (v.inferred_type === "binary" && /^(int|float|uint|bool)/i.test(v.dtype)))
+      .map((v) => v.name);
+  }
+
   function getColsByType(types) {
     if (!state.dataset) return [];
     return state.dataset.variables.filter((v) => types.includes(v.inferred_type)).map((v) => v.name);
@@ -160,7 +167,7 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
   function renderDynamicFields() {
     if (!state.dataset) return;
     const type = analysisSelect.value;
-    const numCols = getColsByType(["numeric", "binary"]);
+    const numCols = getNumericCols();
     const catCols = getColsByType(["categorical", "binary"]);
     const cols = allCols();
     const binaryCols = state.dataset.variables.filter((v) => v.n_unique === 2).map((v) => v.name);
