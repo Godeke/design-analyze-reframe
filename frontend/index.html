@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Design · Analyze · Reframe — Research Workbench</title>
+  <link rel="stylesheet" href="/static/styles/main.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">DAR</span>
+        <div>
+          <h1 class="brand-title">Design · Analyze · Reframe</h1>
+          <p class="brand-subtitle">Local-First Academic Research Workbench</p>
+        </div>
+      </div>
+
+      <nav class="pillar-nav" aria-label="Primary pillars">
+        <button class="pillar-tab active" data-pillar="design" type="button">
+          <span class="pillar-num">1</span> Design
+        </button>
+        <button class="pillar-tab" data-pillar="analyze" type="button">
+          <span class="pillar-num">2</span> Analyze
+          <span class="badge-muted">Phase 2</span>
+        </button>
+        <button class="pillar-tab" data-pillar="reframe" type="button">
+          <span class="pillar-num">3</span> Reframe
+        </button>
+      </nav>
+
+      <div class="status-pill" id="server-status" title="Local Python statistical engine status">
+        <span class="status-dot"></span>
+        <span>Local Engine</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- ==================== PILLAR 1: DESIGN ==================== -->
+    <section id="pillar-design" class="pillar-view active">
+      <div class="section-header">
+        <div>
+          <h2>Power &amp; Sample Size</h2>
+          <p class="muted">Exact noncentral-distribution calculations aligned with G*Power 3.1 &amp; R <code>pwr</code>, paired with publication-ready outputs.</p>
+        </div>
+        <div class="mode-switch" role="tablist" aria-label="Calculation mode">
+          <button type="button" class="mode-btn active" data-mode="a_priori" role="tab" aria-selected="true">
+            A priori <span class="mode-sub">Sample Size</span>
+          </button>
+          <button type="button" class="mode-btn" data-mode="sensitivity" role="tab" aria-selected="false">
+            Sensitivity <span class="mode-sub">Min Effect</span>
+          </button>
+          <button type="button" class="mode-btn" data-mode="post_hoc" role="tab" aria-selected="false">
+            Post-hoc <span class="mode-sub">Achieved Power</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="workbench-grid">
+        <!-- Left column: Inputs -->
+        <aside class="card config-panel">
+          <form id="power-form" novalidate>
+            <div class="field">
+              <label for="test_family">Statistical Test Family</label>
+              <select id="test_family" name="test_family">
+                <optgroup label="Means (t-Tests)">
+                  <option value="t_independent" selected>Independent-Samples t-Test</option>
+                  <option value="t_paired">Paired-Samples t-Test</option>
+                  <option value="t_one_sample">One-Sample t-Test</option>
+                </optgroup>
+                <optgroup label="ANOVA (F-Tests)">
+                  <option value="anova_one_way">One-Way Fixed-Effects ANOVA</option>
+                  <option value="anova_factorial">Factorial ANOVA (Main Effects &amp; Interactions)</option>
+                  <option value="anova_rm_within">Repeated-Measures ANOVA (Within-Factors)</option>
+                </optgroup>
+                <optgroup label="Correlation &amp; Regression">
+                  <option value="correlation_pearson">Pearson Correlation (r)</option>
+                  <option value="regression_linear">Multiple Linear Regression (R² / ΔR²)</option>
+                </optgroup>
+                <optgroup label="Proportions &amp; Categorical">
+                  <option value="proportions_two">Two Independent Proportions (z-Test)</option>
+                  <option value="chi_square">Chi-Square Goodness-of-Fit / Contingency</option>
+                </optgroup>
+              </select>
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <label for="alpha">Significance (α)</label>
+                <input id="alpha" name="alpha" type="number" step="0.005" min="0.0001" max="0.5" value="0.05" />
+                <div class="chip-row" data-target="alpha">
+                  <button type="button" class="chip" data-val="0.05">.05</button>
+                  <button type="button" class="chip" data-val="0.01">.01</button>
+                  <button type="button" class="chip" data-val="0.001">.001</button>
+                </div>
+              </div>
+
+              <div class="field" id="field-tails">
+                <label for="tails">Directionality</label>
+                <select id="tails" name="tails">
+                  <option value="two_sided" selected>Two-tailed</option>
+                  <option value="one_sided">One-tailed</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field" id="field-effect-size">
+              <div class="label-between">
+                <label for="effect_size">Effect Size (<span id="es-metric-label">Cohen's d</span>)</label>
+                <button type="button" class="link-btn" id="open-converter-btn">Convert from raw values…</button>
+              </div>
+              <input id="effect_size" name="effect_size" type="number" step="0.01" min="0.001" value="0.50" />
+              <div class="chip-row" id="es-benchmarks"></div>
+            </div>
+
+            <div class="field" id="field-target-power">
+              <label for="target_power">Desired Power (1 − β)</label>
+              <input id="target_power" name="target_power" type="number" step="0.01" min="0.10" max="0.999" value="0.80" />
+              <div class="chip-row" data-target="target_power">
+                <button type="button" class="chip" data-val="0.80">.80</button>
+                <button type="button" class="chip" data-val="0.90">.90</button>
+                <button type="button" class="chip" data-val="0.95">.95</button>
+              </div>
+            </div>
+
+            <div class="field hidden" id="field-total-n">
+              <label for="total_n">Total Sample Size (N)</label>
+              <input id="total_n" name="total_n" type="number" step="1" min="4" max="500000" value="128" />
+            </div>
+
+            <!-- Dynamic test-specific inputs -->
+            <div class="subpanel hidden" id="params-allocation">
+              <div class="field">
+                <label for="allocation_ratio">Allocation Ratio (n₂ / n₁)</label>
+                <input id="allocation_ratio" name="allocation_ratio" type="number" step="0.1" min="0.1" max="20" value="1.0" />
+                <span class="hint">1.0 = equal groups; 2.0 = twice as many in Group 2.</span>
+              </div>
+            </div>
+
+            <div class="subpanel hidden" id="params-anova-one-way">
+              <div class="field">
+                <label for="anova_groups">Number of Groups (k)</label>
+                <input id="anova_groups" type="number" step="1" min="2" max="50" value="3" />
+              </div>
+            </div>
+
+            <div class="subpanel hidden" id="params-anova-factorial">
+              <div class="field-row">
+                <div class="field">
+                  <label for="fact_df1">Numerator df</label>
+                  <input id="fact_df1" type="number" step="1" min="1" max="100" value="1" />
+                  <span class="hint">e.g. (a−1)(b−1)</span>
+                </div>
+                <div class="field">
+                  <label for="fact_cells">Total Cells (k)</label>
+                  <input id="fact_cells" type="number" step="1" min="2" max="100" value="4" />
+                  <span class="hint">e.g. 2×2 = 4</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="subpanel hidden" id="params-anova-rm">
+              <div class="field-row">
+                <div class="field">
+                  <label for="rm_groups">Groups (g)</label>
+                  <input id="rm_groups" type="number" step="1" min="1" max="20" value="1" />
+                </div>
+                <div class="field">
+                  <label for="rm_measurements">Measurements (m)</label>
+                  <input id="rm_measurements" type="number" step="1" min="2" max="30" value="4" />
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label for="corr_among_measures">Corr. Among Measures (ρ)</label>
+                  <input id="corr_among_measures" type="number" step="0.05" min="0" max="0.95" value="0.50" />
+                </div>
+                <div class="field">
+                  <label for="nonsphericity_eps">Nonsphericity (ε)</label>
+                  <input id="nonsphericity_eps" type="number" step="0.05" min="0.1" max="1.0" value="1.00" />
+                </div>
+              </div>
+            </div>
+
+            <div class="subpanel hidden" id="params-regression">
+              <div class="field-row">
+                <div class="field">
+                  <label for="num_predictors">Total Predictors (p)</label>
+                  <input id="num_predictors" type="number" step="1" min="1" max="100" value="3" />
+                </div>
+                <div class="field">
+                  <label for="tested_predictors">Tested Predictors (u)</label>
+                  <input id="tested_predictors" type="number" step="1" min="1" max="100" value="3" />
+                  <span class="hint">u = p for overall R²; u &lt; p for ΔR²</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="subpanel hidden" id="params-chi-square">
+              <div class="field">
+                <label for="chi_df">Degrees of Freedom (df)</label>
+                <input id="chi_df" type="number" step="1" min="1" max="200" value="1" />
+                <span class="hint">Contingency table: (rows − 1)(cols − 1)</span>
+              </div>
+            </div>
+
+            <div class="field" id="field-attrition">
+              <div class="label-between">
+                <label for="attrition_pct">Anticipated Attrition / Dropout</label>
+                <span class="value-tag" id="attrition-label">0%</span>
+              </div>
+              <input id="attrition_pct" type="range" min="0" max="50" step="5" value="0" />
+            </div>
+
+            <div id="form-error" class="alert alert-error hidden" role="alert"></div>
+
+            <button type="submit" class="btn btn-primary btn-full">Recalculate Power</button>
+          </form>
+        </aside>
+
+        <!-- Right column: Results, Curve, Narrative, Tables -->
+        <div class="results-column">
+          <!-- KPI cards -->
+          <div class="kpi-grid" id="kpi-grid">
+            <div class="card kpi-card kpi-primary">
+              <span class="kpi-label" id="kpi-main-label">Required Total N</span>
+              <span class="kpi-value" id="kpi-main-value">—</span>
+              <span class="kpi-sub" id="kpi-main-sub">Calculating…</span>
+            </div>
+            <div class="card kpi-card">
+              <span class="kpi-label">Actual Power (1 − β)</span>
+              <span class="kpi-value" id="kpi-power-value">—</span>
+              <span class="kpi-sub" id="kpi-power-sub">—</span>
+            </div>
+            <div class="card kpi-card">
+              <span class="kpi-label">Effect Size</span>
+              <span class="kpi-value" id="kpi-es-value">—</span>
+              <span class="kpi-sub" id="kpi-es-sub">—</span>
+            </div>
+            <div class="card kpi-card">
+              <span class="kpi-label">Test Criterion</span>
+              <span class="kpi-value" id="kpi-crit-value">—</span>
+              <span class="kpi-sub" id="kpi-crit-sub">—</span>
+            </div>
+          </div>
+
+          <div id="result-notes" class="notes-stack hidden"></div>
+
+          <!-- Interactive Power Curve -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Power Curve</h3>
+                <p class="muted small">Hover to inspect exact power across sample sizes and Cohen benchmarks.</p>
+              </div>
+              <div class="btn-group">
+                <button type="button" class="btn btn-secondary btn-sm" id="download-svg-btn">Export SVG</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="download-png-btn">Export 300-DPI PNG</button>
+              </div>
+            </div>
+            <div class="chart-wrapper" id="power-chart-container"></div>
+          </div>
+
+          <!-- Draft APA Methods Paragraph -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Draft APA Methods Justification</h3>
+                <p class="muted small">Ready to paste and adapt for pre-registrations, IRBs, and manuscripts.</p>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="copy-narrative-btn">Copy Paragraph</button>
+            </div>
+            <blockquote class="narrative-box" id="narrative-text"></blockquote>
+          </div>
+
+          <!-- Academic Tables -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>APA Summary &amp; Sensitivity Tables</h3>
+                <p class="muted small">Rich HTML pastes directly into Word/Google Docs with APA rules intact.</p>
+              </div>
+              <div class="tab-pills" role="tablist">
+                <button type="button" class="tab-pill active" data-table-tab="html">APA Preview</button>
+                <button type="button" class="tab-pill" data-table-tab="markdown">Markdown</button>
+                <button type="button" class="tab-pill" data-table-tab="latex">LaTeX</button>
+              </div>
+            </div>
+
+            <div class="table-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="copy-table-btn">Copy APA Table (Word / Docs)</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="download-html-report-btn">Download HTML Report</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="download-tex-report-btn">Download .tex</button>
+            </div>
+
+            <div id="table-view-html" class="apa-preview"></div>
+            <pre id="table-view-markdown" class="code-block hidden"></pre>
+            <pre id="table-view-latex" class="code-block hidden"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== PILLAR 2: ANALYZE (PHASE 2) ==================== -->
+    <section id="pillar-analyze" class="pillar-view">
+      <div class="card roadmap-card">
+        <span class="badge-accent">Phase 2 — Upcoming</span>
+        <h2>Analyze: SPSS-Style Statistical Suite</h2>
+        <p class="muted">
+          The statistical analysis workspace will import CSV, Excel, and native SPSS <code>.sav</code> files
+          (preserving variable and value labels) and connect seamlessly to both Design (post-hoc &amp; sensitivity power)
+          and Reframe (APA tables &amp; publication figures).
+        </p>
+        <ul id="analyze-roadmap-list" class="roadmap-list"></ul>
+      </div>
+    </section>
+
+    <!-- ==================== PILLAR 3: REFRAME ==================== -->
+    <section id="pillar-reframe" class="pillar-view">
+      <div class="section-header">
+        <div>
+          <h2>Reframe: Academic Export Studio</h2>
+          <p class="muted">Live publication-grade Matplotlib vector preview and manuscript export bundles synced from your current analysis.</p>
+        </div>
+        <div class="btn-group">
+          <button type="button" class="btn btn-primary btn-sm" id="reframe-dl-svg">Download Vector SVG</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="reframe-dl-png">Download 300-DPI PNG</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="reframe-dl-html">Download APA HTML</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="reframe-dl-tex">Download LaTeX (.tex)</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="reframe-dl-md">Download Markdown</button>
+        </div>
+      </div>
+
+      <div class="reframe-grid">
+        <div class="card">
+          <div class="card-header">
+            <h3>Publication Figure Preview (Matplotlib SVG)</h3>
+            <button type="button" class="btn btn-ghost btn-sm" id="reframe-refresh-svg">Refresh Preview</button>
+          </div>
+          <div id="reframe-svg-preview" class="svg-preview-box">
+            <p class="muted">Run a calculation in Design to preview the publication figure here.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3>Manuscript Bundle Preview</h3>
+          </div>
+          <p class="muted small">Draft Methods Paragraph</p>
+          <blockquote class="narrative-box" id="reframe-narrative-preview"></blockquote>
+          <div class="apa-preview" id="reframe-table-preview"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== EFFECT SIZE CONVERTER DIALOG ==================== -->
+  <dialog id="converter-dialog" class="modal">
+    <form method="dialog" class="modal-card" id="converter-form">
+      <div class="modal-header">
+        <h3>Effect Size Converter</h3>
+        <button type="button" class="icon-close" id="close-converter-btn" aria-label="Close">×</button>
+      </div>
+
+      <div class="field">
+        <label for="conv-type">Conversion Formula</label>
+        <select id="conv-type">
+          <option value="means_independent">Two Means &amp; SDs → Cohen's d</option>
+          <option value="means_paired">Paired Means, SDs &amp; r → Cohen's d_z</option>
+          <option value="means_one_sample">Sample Mean, Null μ₀ &amp; SD → Cohen's d</option>
+          <option value="eta_sq_to_f">Partial η² → Cohen's f</option>
+          <option value="r_sq_to_f_sq">Overall R² → Cohen's f²</option>
+          <option value="delta_r_sq_to_f_sq">Incremental ΔR² &amp; Full R² → Cohen's f²</option>
+          <option value="proportions_to_h">Two Proportions (p₁, p₂) → Cohen's h</option>
+          <option value="cramers_v_to_w">Cramér's V &amp; Table Size → Cohen's w &amp; df</option>
+        </select>
+      </div>
+
+      <div id="conv-inputs" class="conv-inputs"></div>
+
+      <div id="conv-error" class="alert alert-error hidden"></div>
+
+      <div id="conv-output" class="conv-result hidden">
+        <div class="conv-result-main">
+          <span id="conv-out-label">Cohen's d</span>
+          <strong id="conv-out-value">0.5000</strong>
+        </div>
+        <p class="muted small" id="conv-out-formula"></p>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" id="conv-calc-btn">Compute</button>
+        <button type="button" class="btn btn-primary" id="conv-apply-btn" disabled>Apply to Power Analysis</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>
