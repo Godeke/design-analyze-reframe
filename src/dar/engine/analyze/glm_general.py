@@ -182,19 +182,21 @@ def run_ols(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     assumptions = [shapiro_check(resid, "Residual Normality (Shapiro–Wilk)")]
     try:
         bp_lm, bp_p, _, _ = het_breuschpagan(resid, exog)
-        assumptions.append(
-            AssumptionCheck(
-                name="Homoscedasticity (Breusch–Pagan)",
-                statistic=f"LM = {bp_lm:.3f}",
-                p_value=float(bp_p),
-                status="ok" if bp_p >= 0.05 else "warning",
-                detail=(
-                    "Constant residual variance assumption appears reasonable."
-                    if bp_p >= 0.05
-                    else "Heteroscedasticity detected (p < .05); consider WLS or Robust Regression (RLM)."
-                ),
+        bp_lm_f, bp_p_f = float(bp_lm), float(bp_p)
+        if math.isfinite(bp_lm_f) and math.isfinite(bp_p_f):
+            assumptions.append(
+                AssumptionCheck(
+                    name="Homoscedasticity (Breusch–Pagan)",
+                    statistic=f"LM = {bp_lm_f:.3f}",
+                    p_value=bp_p_f,
+                    status="ok" if bp_p_f >= 0.05 else "warning",
+                    detail=(
+                        "Constant residual variance assumption appears reasonable."
+                        if bp_p_f >= 0.05
+                        else "Heteroscedasticity detected (p < .05); consider WLS or Robust Regression (RLM)."
+                    ),
+                )
             )
-        )
     except Exception:
         pass
     if exog.shape[1] > 2:

@@ -53,7 +53,12 @@ python -m dar --port 8000
 ## Running Tests
 
 ```bash
+# Fast core suite (parity & integration tests):
 pytest -v
+
+# Optional heavy numerical stability & cross-software validity suite
+# (NIST StRD, Wilkinson invariance/edge cases, SPSS/R/GLM benchmarks, Hypothesis fuzzing):
+pytest --run-stability -v
 ```
 
 `tests/test_power_parity.py` verifies exact sample size and power outputs against G\*Power 3.1 / R `pwr` benchmarks and checks round-trip consistency across `a_priori`, `post_hoc`, and `sensitivity` modes for every test family.

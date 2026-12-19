@@ -50,8 +50,8 @@ def run_descriptives(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         med = float(np.median(arr))
         q1, q3 = np.percentile(arr, [25, 75])
         iqr = float(q3 - q1)
-        skew = float(stats.skew(arr, bias=False)) if n > 2 else float("nan")
-        kurt = float(stats.kurtosis(arr, bias=False)) if n > 3 else float("nan")
+        skew = float(stats.skew(arr, bias=False)) if (n > 2 and sd > 0.0) else float("nan")
+        kurt = float(stats.kurtosis(arr, bias=False)) if (n > 3 and sd > 0.0) else float("nan")
         chk = shapiro_check(arr, label=f"Shapiro–Wilk ({label})")
         if len(assumptions) < 12:
             assumptions.append(chk)

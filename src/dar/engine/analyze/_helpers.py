@@ -57,11 +57,28 @@ def shapiro_check(values: np.ndarray, label: str = "Normality (Shapiro–Wilk)")
             status="info",
             detail="Fewer than 3 observations; Shapiro–Wilk skipped.",
         )
+    if float(np.ptp(clean)) == 0.0:
+        return AssumptionCheck(
+            name=label,
+            statistic="Constant (range = 0)",
+            p_value=None,
+            status="info",
+            detail="All values are identical (zero variance); Shapiro–Wilk is undefined.",
+        )
     if len(clean) > 5000:
         rng = np.random.default_rng(0)
         clean = rng.choice(clean, size=5000, replace=False)
     w_stat, p_val = stats.shapiro(clean)
-    status = "ok" if p_val >= 0.05 else "warning"
+    w_f, p_f = float(w_stat), float(p_val)
+    if not (math.isfinite(w_f) and math.isfinite(p_f)):
+        return AssumptionCheck(
+            name=label,
+            statistic="—",
+            p_value=None,
+            status="info",
+            detail="Shapiro–Wilk statistic was undefined due to degenerate spread.",
+        )
+    status = "ok" if p_f >= 0.05 else "warning"
     detail = (
         "No strong departure from normality detected."
         if status == "ok"
@@ -69,8 +86,8 @@ def shapiro_check(values: np.ndarray, label: str = "Normality (Shapiro–Wilk)")
     )
     return AssumptionCheck(
         name=label,
-        statistic=f"W = {w_stat:.4f}",
-        p_value=float(p_val),
+        statistic=f"W = {w_f:.4f}",
+        p_value=p_f,
         status=status,
         detail=detail,
     )
@@ -87,7 +104,17 @@ def levene_check(groups: list[np.ndarray], label: str = "Homogeneity of Variance
             detail="Need at least 2 groups with ≥ 2 observations each.",
         )
     stat, p_val = stats.levene(*valid, center="median")
-    status = "ok" if p_val >= 0.05 else "warning"
+    stat_f, p_f = float(stat), float(p_val)
+    if not (math.isfinite(stat_f) and math.isfinite(p_f)):
+        # Identical absolute deviations across all groups (0 / 0) -> variances are perfectly equal
+        return AssumptionCheck(
+            name=label,
+            statistic="F = 0.000",
+            p_value=1.0,
+            status="ok",
+            detail="Group absolute deviations are identical across groups (homogeneity satisfied).",
+        )
+    status = "ok" if p_f >= 0.05 else "warning"
     detail = (
         "Group variances appear reasonably homogeneous."
         if status == "ok"
@@ -95,8 +122,8 @@ def levene_check(groups: list[np.ndarray], label: str = "Homogeneity of Variance
     )
     return AssumptionCheck(
         name=label,
-        statistic=f"F = {stat:.3f}",
-        p_value=float(p_val),
+        statistic=f"F = {stat_f:.3f}",
+        p_value=p_f,
         status=status,
         detail=detail,
     )
