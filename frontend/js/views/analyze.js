@@ -240,10 +240,18 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
       const defPreds = new Set([pickDefault(["treatment", "group"], cols)].filter(Boolean));
       htmlParts.push(makeCheckPills("predictors", "Factors / Covariates", cols.filter((c) => !c.endsWith("_id")), defPreds));
     } else if (type === "ols" || type === "robust_lm" || type === "quantile_reg" || type === "wls") {
-      htmlParts.push(makeSelectField("opt_outcome", "Outcome Variable (Y)", numCols, pickDefault(["post_score", "outcome"], numCols)));
-      const nonId = cols.filter((c) => !c.endsWith("_id") && c !== pickDefault(["post_score", "outcome"], numCols));
-      const defPreds = new Set(["baseline_score", "treatment", "age", "time", "group", "covariate"].filter((c) => nonId.includes(c)).slice(0, 3));
-      if (!defPreds.size && nonId.length) defPreds.add(nonId[0]);
+      const defOutcome = pickDefault(["post_score", "outcome"], numCols);
+      htmlParts.push(makeSelectField("opt_outcome", "Outcome Variable (Y)", numCols, defOutcome));
+      const nonId = cols.filter((c) => !c.endsWith("_id"));
+      const defPreds = new Set(
+        ["baseline_score", "treatment", "age", "time", "group", "covariate"]
+          .filter((c) => nonId.includes(c) && c !== defOutcome)
+          .slice(0, 3)
+      );
+      if (!defPreds.size) {
+        const firstValid = nonId.find((c) => c !== defOutcome);
+        if (firstValid) defPreds.add(firstValid);
+      }
       htmlParts.push(makeCheckPills("predictors", "Predictors (Numeric or Categorical)", nonId, defPreds));
       htmlParts.push(`<div class="field"><label class="checkbox-inline"><input type="checkbox" id="opt_interactions" /> Include interactions</label></div>`);
 
@@ -346,6 +354,97 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
     }
 
     dynamicFields.innerHTML = htmlParts.join("");
+    syncRoleExclusions();
+  }
+
+  function setCheckPillsExcluded(pillName, excludedMap) {
+    dynamicFields.querySelectorAll(`input[name="${pillName}"]`).forEach((inp) => {
+      const reason = excludedMap.get(inp.value);
+      const pill = inp.closest(".check-pill");
+      if (reason) {
+        inp.checked = false;
+        inp.disabled = true;
+        if (pill) {
+          pill.classList.add("is-disabled");
+          pill.title = reason;
+        }
+      } else {
+        inp.disabled = false;
+        if (pill) {
+          pill.classList.remove("is-disabled");
+          pill.removeAttribute("title");
+        }
+      }
+    });
+  }
+
+  function setSelectOptionsExcluded(selectId, excludedSet) {
+    const sel = document.getElementById(selectId);
+    if (!sel) return;
+    Array.from(sel.options).forEach((opt) => {
+      if (!opt.value) {
+        opt.disabled = false;
+        return;
+      }
+      opt.disabled = excludedSet.has(opt.value);
+    });
+    if (sel.value && excludedSet.has(sel.value)) {
+      const fallback = Array.from(sel.options).find((o) => !o.disabled);
+      if (fallback) sel.value = fallback.value;
+    }
+  }
+
+  function syncRoleExclusions() {
+    const outcome = valOf("opt_outcome");
+    const groupVar = valOf("opt_group_var");
+    const clusterVar = valOf("opt_cluster_var");
+    const var1 = valOf("opt_var1");
+    const var2 = valOf("opt_var2");
+
+    // 1. Outcome vs Grouping / Cluster / Weight / Random Slope selects
+    if (outcome) {
+      setSelectOptionsExcluded("opt_group_var", new Set([outcome]));
+      setSelectOptionsExcluded("opt_cluster_var", new Set([outcome]));
+      setSelectOptionsExcluded("opt_weight_var", new Set([outcome]));
+    }
+    if (outcome || clusterVar) {
+      const slopeExcl = new Set([outcome, clusterVar].filter(Boolean));
+      setSelectOptionsExcluded("opt_random_slope", slopeExcl);
+    }
+
+    // 2. Pairwise tests (paired t, Wilcoxon, correlation, chi-square): var1 != var2
+    if (var1) setSelectOptionsExcluded("opt_var2", new Set([var1]));
+    const updatedVar2 = valOf("opt_var2");
+    if (updatedVar2) setSelectOptionsExcluded("opt_var1", new Set([updatedVar2]));
+
+    // 3. Checkbox pills: Grouping Factors cannot include Outcome
+    const factorExcl = new Map();
+    if (outcome) factorExcl.set(outcome, "Ineligible: selected as Dependent Variable");
+    setCheckPillsExcluded("categorical_predictors", factorExcl);
+
+    // 4. Checkbox pills: Covariates cannot include Outcome OR any checked Grouping Factor
+    const covExcl = new Map();
+    if (outcome) covExcl.set(outcome, "Ineligible: selected as Dependent Variable");
+    for (const f of checkedValues("categorical_predictors")) {
+      covExcl.set(f, "Ineligible: already selected as a Grouping Factor");
+    }
+    setCheckPillsExcluded("covariates", covExcl);
+
+    // 5. Checkbox pills: Predictors cannot include Outcome, Cluster ID, or checked MANOVA Outcomes
+    const predExcl = new Map();
+    if (outcome) predExcl.set(outcome, "Ineligible: selected as Outcome Variable");
+    if (clusterVar) predExcl.set(clusterVar, "Ineligible: selected as Cluster / Subject ID");
+    for (const y of checkedValues("outcomes")) {
+      predExcl.set(y, "Ineligible: selected as a Dependent Outcome");
+    }
+    setCheckPillsExcluded("predictors", predExcl);
+
+    // 6. Descriptives: Numeric Variables cannot include the active Stratify / Group By variable
+    if (analysisSelect.value === "descriptives") {
+      const descExcl = new Map();
+      if (groupVar) descExcl.set(groupVar, "Ineligible: selected as Stratify / Group By variable");
+      setCheckPillsExcluded("outcomes", descExcl);
+    }
   }
 
   function checkedValues(name) {
@@ -527,6 +626,15 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
 
   // Event listeners
   analysisSelect.addEventListener("change", renderDynamicFields);
+  dynamicFields.addEventListener("change", (e) => {
+    if (
+      e.target.matches(
+        "#opt_outcome, #opt_group_var, #opt_cluster_var, #opt_var1, #opt_var2, input[name='categorical_predictors'], input[name='outcomes']"
+      )
+    ) {
+      syncRoleExclusions();
+    }
+  });
 
   document.getElementById("analyze-form").addEventListener("submit", (e) => {
     e.preventDefault();

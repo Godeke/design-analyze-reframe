@@ -926,6 +926,21 @@ input[type="range"] {
   font-weight: 600;
 }
 
+.check-pill.is-disabled,
+.check-pill:has(input:disabled) {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  border-style: dashed;
+  color: #94a3b8;
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.check-pill.is-disabled input[type="checkbox"],
+.check-pill:has(input:disabled) input[type="checkbox"] {
+  cursor: not-allowed;
+}
+
 .field label.checkbox-inline,
 .checkbox-inline {
   display: inline-flex;
