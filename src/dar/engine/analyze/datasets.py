@@ -113,17 +113,22 @@ def summarize_dataset(ds: StoredDataset, preview_limit: int = 12) -> DatasetSumm
         ser = df[col]
         non_null = ser.dropna()
         samples = [_clean_json_val(v) for v in non_null.unique()[:5]]
+        inf_type = _infer_variable_type(ser)
+        levels: list[str] = []
+        if inf_type in ("categorical", "binary") and int(non_null.nunique()) <= 50:
+            levels = sorted(str(v) for v in non_null.unique().tolist())
         val_lbls = {str(k): str(v) for k, v in ds.value_labels.get(col, {}).items()}
         variables.append(
             VariableInfo(
                 name=str(col),
                 label=ds.variable_labels.get(str(col)),
-                inferred_type=_infer_variable_type(ser),
+                inferred_type=inf_type,
                 dtype=str(ser.dtype),
                 n_non_null=int(len(non_null)),
                 n_missing=int(ser.isna().sum()),
                 n_unique=int(non_null.nunique()),
                 sample_values=samples,
+                levels=levels,
                 value_labels=val_lbls,
             )
         )

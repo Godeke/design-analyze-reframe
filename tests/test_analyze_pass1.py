@@ -307,3 +307,22 @@ def test_multi_input_completeness_across_models():
         assert len(res_u["tables"][0]["rows"]) == 3
         assert len(res_u["notes"]) >= 1
 
+    # SPSS Define Groups: compare any 2 levels of a 3-level variable (treatment: Control vs Drug_High)
+    for atype in ("t_independent", "mann_whitney"):
+        rd = client.post(
+            "/api/analyze/run",
+            json={
+                "dataset_id": clin,
+                "analysis_type": atype,
+                "outcomes": batch_outcomes,
+                "group_var": "treatment",
+                "group_level_1": "Control",
+                "group_level_2": "Drug_High",
+            },
+        )
+        assert rd.status_code == 200, f"Define Groups failed for {atype}: {rd.text}"
+        res_d = rd.json()["result"]
+        assert len(res_d["tables"][0]["rows"]) == 3
+        assert "Control" in res_d["tables"][0]["title"] and "Drug_High" in res_d["tables"][0]["title"]
+        assert res_d["n_used"] == 100  # 50 Control + 50 Drug_High (excluding 50 Drug_Low)
+

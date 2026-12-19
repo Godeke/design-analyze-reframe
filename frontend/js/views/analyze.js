@@ -187,13 +187,14 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
       htmlParts.push(
         makeSelectField(
           "opt_group_var",
-          "Two-Level Grouping Variable (optional)",
-          binaryCols.length ? binaryCols : catCols,
-          pickDefault(["site", "group", "remission"], binaryCols),
+          "Grouping Variable (optional)",
+          catCols,
+          pickDefault(["treatment", "group", "site", "remission"], catCols),
           true,
           "— None (Ungrouped Summary) —"
         )
       );
+      htmlParts.push(`<div id="define-groups-row" class="subpanel hidden"></div>`);
       if (type === "t_independent") {
         htmlParts.push(`<div class="field"><label class="checkbox-inline"><input type="checkbox" id="opt_equal_var" /> Assume equal variances (Student's t; unchecked = Welch's t)</label></div>`);
       }
@@ -375,7 +376,37 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
     }
 
     dynamicFields.innerHTML = htmlParts.join("");
+    renderDefineGroupsPicker();
     syncRoleExclusions();
+  }
+
+  function renderDefineGroupsPicker() {
+    const box = document.getElementById("define-groups-row");
+    if (!box || !state.dataset) return;
+    const grpCol = valOf("opt_group_var");
+    if (!grpCol) {
+      box.innerHTML = "";
+      box.classList.add("hidden");
+      return;
+    }
+    const varInfo = state.dataset.variables.find((v) => v.name === grpCol);
+    const levels = varInfo?.levels || [];
+    if (levels.length <= 2) {
+      box.innerHTML = "";
+      box.classList.add("hidden");
+      return;
+    }
+    const prev1 = valOf("opt_group_level_1");
+    const prev2 = valOf("opt_group_level_2");
+    const sel1 = levels.includes(prev1) ? prev1 : levels[0];
+    const sel2 = levels.includes(prev2) && prev2 !== sel1 ? prev2 : (levels[1] || levels[0]);
+    box.innerHTML = `
+      <div class="field-row">
+        ${makeSelectField("opt_group_level_1", `Group 1 (${grpCol})`, levels, sel1)}
+        ${makeSelectField("opt_group_level_2", `Group 2 (${grpCol})`, levels, sel2)}
+      </div>
+      <span class="hint">Showing ${levels.length} levels of <strong>${escapeHtml(grpCol)}</strong> — pick any two groups to compare (SPSS Define Groups).</span>`;
+    box.classList.remove("hidden");
   }
 
   function setCheckPillsExcluded(pillName, excludedMap) {
@@ -438,6 +469,12 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
     const updatedVar2 = valOf("opt_var2");
     if (updatedVar2) setSelectOptionsExcluded("opt_var1", new Set([updatedVar2]));
 
+    // 2b. Define Groups (Group 1 != Group 2 for multi-level t-test / Mann-Whitney)
+    const gl1 = valOf("opt_group_level_1");
+    if (gl1) setSelectOptionsExcluded("opt_group_level_2", new Set([gl1]));
+    const gl2 = valOf("opt_group_level_2");
+    if (gl2) setSelectOptionsExcluded("opt_group_level_1", new Set([gl2]));
+
     // 3. Checkbox pills: Grouping Factors cannot include Outcome
     const factorExcl = new Map();
     if (outcome) factorExcl.set(outcome, "Ineligible: selected as Dependent Variable");
@@ -489,6 +526,12 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
     if (outcome) payload.outcome = outcome;
     const groupVar = valOf("opt_group_var");
     if (groupVar) payload.group_var = groupVar;
+    const gl1 = valOf("opt_group_level_1");
+    const gl2 = valOf("opt_group_level_2");
+    if (gl1 && gl2) {
+      payload.group_level_1 = gl1;
+      payload.group_level_2 = gl2;
+    }
     const var1 = valOf("opt_var1");
     if (var1) payload.var1 = var1;
     const var2 = valOf("opt_var2");
@@ -648,9 +691,12 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
   // Event listeners
   analysisSelect.addEventListener("change", renderDynamicFields);
   dynamicFields.addEventListener("change", (e) => {
-    if (
+    if (e.target.matches("#opt_group_var")) {
+      renderDefineGroupsPicker();
+      syncRoleExclusions();
+    } else if (
       e.target.matches(
-        "#opt_outcome, #opt_group_var, #opt_cluster_var, #opt_var1, #opt_var2, input[name='categorical_predictors'], input[name='outcomes']"
+        "#opt_outcome, #opt_cluster_var, #opt_var1, #opt_var2, #opt_group_level_1, #opt_group_level_2, input[name='categorical_predictors'], input[name='outcomes']"
       )
     ) {
       syncRoleExclusions();

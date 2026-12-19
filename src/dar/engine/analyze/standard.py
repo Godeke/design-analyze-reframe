@@ -286,6 +286,34 @@ def _ungrouped_summary_fallback(
     )
 
 
+def _extract_two_groups(
+    sub: pd.DataFrame,
+    outcome_col: str,
+    group_var: str,
+    level1: str | None,
+    level2: str | None,
+    test_name: str,
+) -> tuple[tuple[str, np.ndarray], tuple[str, np.ndarray], int]:
+    """Extract exactly 2 groups from sub, filtering to (level1, level2) when specified."""
+    grp_str = sub[group_var].astype(str)
+    if level1 and level2:
+        if level1 == level2:
+            raise ValueError("Group 1 and Group 2 must be distinct levels.")
+        x1 = sub.loc[grp_str == level1, outcome_col].to_numpy(dtype=float)
+        x2 = sub.loc[grp_str == level2, outcome_col].to_numpy(dtype=float)
+        if len(x1) == 0 or len(x2) == 0:
+            raise ValueError(f"Selected levels '{level1}' and '{level2}' were not both found in '{group_var}'.")
+        return (level1, x1), (level2, x2), len(x1) + len(x2)
+
+    grouped = [(str(k), g[outcome_col].to_numpy(dtype=float)) for k, g in sub.groupby(group_var, observed=False)]
+    if len(grouped) != 2:
+        raise ValueError(
+            f"{test_name} requires exactly 2 groups in '{group_var}' (found {len(grouped)}). "
+            f"Choose Group 1 and Group 2 levels to compare."
+        )
+    return grouped[0], grouped[1], len(grouped[0][1]) + len(grouped[1][1])
+
+
 def run_t_independent(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     cols = _resolve_outcomes(req, exclude=req.group_var)
     if not cols:
@@ -302,16 +330,11 @@ def run_t_independent(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         sub = ds.df[[col, req.group_var]].copy()
         sub[col] = coerce_numeric(sub[col], col)
         sub = sub.dropna()
-        n_used = len(sub)
+
+        (g1_name, x1), (g2_name, x2), n_used = _extract_two_groups(
+            sub, col, req.group_var, req.group_level_1, req.group_level_2, "Independent-samples t-test"
+        )
         n_dropped = len(ds.df) - n_used
-
-        grouped = [(str(k), g[col].to_numpy(dtype=float)) for k, g in sub.groupby(req.group_var, observed=False)]
-        if len(grouped) != 2:
-            raise ValueError(
-                f"Independent-samples t-test requires exactly 2 groups in '{req.group_var}', found {len(grouped)}."
-            )
-
-        (g1_name, x1), (g2_name, x2) = grouped
         if len(x1) < 2 or len(x2) < 2:
             raise ValueError("Each group must have at least 2 observations.")
 
@@ -423,12 +446,9 @@ def run_t_independent(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         sub = ds.df[[col, req.group_var]].copy()
         sub[col] = coerce_numeric(sub[col], col)
         sub = sub.dropna()
-        grouped = [(str(k), g[col].to_numpy(dtype=float)) for k, g in sub.groupby(req.group_var, observed=False)]
-        if len(grouped) != 2:
-            raise ValueError(
-                f"Independent-samples t-test requires exactly 2 groups in '{req.group_var}', found {len(grouped)}."
-            )
-        (g1_name, x1), (g2_name, x2) = grouped
+        (g1_name, x1), (g2_name, x2), _ = _extract_two_groups(
+            sub, col, req.group_var, req.group_level_1, req.group_level_2, "Independent-samples t-test"
+        )
         if len(x1) < 2 or len(x2) < 2:
             raise ValueError(f"Each group must have at least 2 observations for '{col}'.")
         g1_hdr, g2_hdr = g1_name, g2_name
@@ -767,10 +787,9 @@ def run_mann_whitney(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         sub = ds.df[[col, req.group_var]].copy()
         sub[col] = coerce_numeric(sub[col], col)
         sub = sub.dropna()
-        grouped = [(str(k), g[col].to_numpy(dtype=float)) for k, g in sub.groupby(req.group_var, observed=False)]
-        if len(grouped) != 2:
-            raise ValueError(f"Mann–Whitney U requires exactly 2 groups in '{req.group_var}', found {len(grouped)}.")
-        (g1, x1), (g2, x2) = grouped
+        (g1, x1), (g2, x2), _ = _extract_two_groups(
+            sub, col, req.group_var, req.group_level_1, req.group_level_2, "Mann–Whitney U"
+        )
         g1_hdr, g2_hdr = g1, g2
         res = stats.mannwhitneyu(x1, x2, alternative="two-sided")
         u_stat, p_val = float(res.statistic), float(res.pvalue)

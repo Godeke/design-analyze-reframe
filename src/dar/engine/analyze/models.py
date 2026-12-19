@@ -18,6 +18,7 @@ class VariableInfo(BaseModel):
     n_missing: int
     n_unique: int
     sample_values: list[Any] = Field(default_factory=list)
+    levels: list[str] = Field(default_factory=list)
     value_labels: dict[str, str] = Field(default_factory=dict)
 
 
@@ -94,6 +95,8 @@ class AnalyzeRequest(BaseModel):
     outcome: str | None = None
     outcomes: list[str] = Field(default_factory=list)
     group_var: str | None = None
+    group_level_1: str | None = None
+    group_level_2: str | None = None
     predictors: list[str] = Field(default_factory=list)
     categorical_predictors: list[str] = Field(default_factory=list)
     covariates: list[str] = Field(default_factory=list)
