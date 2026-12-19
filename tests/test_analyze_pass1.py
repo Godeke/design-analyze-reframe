@@ -295,3 +295,15 @@ def test_multi_input_completeness_across_models():
             assert svg.status_code == 200
             assert "<svg" in svg.text
 
+    # Ungrouped fallback (group_var=None) across t_independent, mann_whitney, kruskal_wallis
+    for atype in ("t_independent", "mann_whitney", "kruskal_wallis"):
+        ru = client.post(
+            "/api/analyze/run",
+            json={"dataset_id": clin, "analysis_type": atype, "outcomes": batch_outcomes, "group_var": None},
+        )
+        assert ru.status_code == 200, f"Ungrouped fallback failed for {atype}: {ru.text}"
+        res_u = ru.json()["result"]
+        assert "Ungrouped" in res_u["analysis_label"]
+        assert len(res_u["tables"][0]["rows"]) == 3
+        assert len(res_u["notes"]) >= 1
+

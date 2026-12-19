@@ -181,10 +181,117 @@ def _resolve_outcomes(req: AnalyzeRequest, exclude: str | None = None) -> list[s
     return list(dict.fromkeys(cols))
 
 
+def _ungrouped_summary_fallback(
+    ds: StoredDataset,
+    req: AnalyzeRequest,
+    cols: list[str],
+    analysis_type: str,
+    label: str,
+    parametric: bool = True,
+) -> AnalysisResult:
+    """Clean ungrouped summary when user selects 'None' for the grouping variable."""
+    require_columns(ds.df, cols)
+    rows: list[list[Any]] = []
+    assumptions: list[AssumptionCheck] = []
+    max_n = 0
+
+    for col in cols:
+        arr = coerce_numeric(ds.df[col], col).dropna().to_numpy(dtype=float)
+        if len(arr) == 0:
+            continue
+        n = len(arr)
+        max_n = max(max_n, n)
+        mean = float(np.mean(arr))
+        sd = float(np.std(arr, ddof=1)) if n > 1 else 0.0
+        se = sd / math.sqrt(n) if n > 0 else 0.0
+        ci_half = float(stats.t.ppf(1.0 - req.alpha / 2.0, n - 1) * se) if n > 1 else 0.0
+        med = float(np.median(arr))
+        q1, q3 = np.percentile(arr, [25, 75])
+        iqr = float(q3 - q1)
+        chk = shapiro_check(arr, f"Shapiro–Wilk ({col})")
+        if len(assumptions) < 12:
+            assumptions.append(chk)
+
+        if parametric:
+            rows.append(
+                [
+                    col,
+                    n,
+                    fmt_num(mean),
+                    fmt_num(sd),
+                    fmt_num(se),
+                    f"[{mean - ci_half:.3f}, {mean + ci_half:.3f}]",
+                    fmt_num(med),
+                    fmt_num(iqr),
+                    fmt_p(chk.p_value),
+                ]
+            )
+        else:
+            rows.append(
+                [
+                    col,
+                    n,
+                    fmt_num(med),
+                    fmt_num(iqr),
+                    fmt_num(float(q1)),
+                    fmt_num(float(q3)),
+                    fmt_num(float(np.min(arr))),
+                    fmt_num(float(np.max(arr))),
+                    fmt_num(mean),
+                    fmt_num(sd),
+                ]
+            )
+
+    if not rows:
+        raise ValueError("No valid numeric observations found for the selected outcome(s).")
+
+    if parametric:
+        table = ResultTable(
+            title=f"Ungrouped Means & 95% Confidence Intervals ({len(rows)} Outcome{'s' if len(rows) > 1 else ''})",
+            columns=["Outcome", "n", "Mean", "SD", "SE", "95% CI (Mean)", "Median", "IQR", "Shapiro p"],
+            rows=rows,
+            align=["left"] + ["right"] * 8,
+        )
+        note = "No grouping variable selected; showing ungrouped parametric summary statistics (Mean, SD, 95% CI). Choose a two-level grouping variable to run a between-groups t-test."
+    else:
+        table = ResultTable(
+            title=f"Ungrouped Non-Parametric Summaries ({len(rows)} Outcome{'s' if len(rows) > 1 else ''})",
+            columns=["Outcome", "n", "Median", "IQR", "Q1", "Q3", "Min", "Max", "Mean", "SD"],
+            rows=rows,
+            align=["left"] + ["right"] * 9,
+        )
+        note = "No grouping variable selected; showing ungrouped non-parametric summaries (Median, IQR, quartiles). Choose a grouping variable to run a between-groups rank comparison."
+
+    kpis = [
+        KpiMetric(label="Mode", value="Ungrouped", sub="Single-stratum summary"),
+        KpiMetric(label="Outcomes", value=str(len(rows)), sub=", ".join(cols[:3])),
+        KpiMetric(label="Observations", value=f"{max_n:,}", sub=ds.name),
+    ]
+    narrative = (
+        f"Because no grouping variable was specified, ungrouped summary statistics were computed across "
+        f"{len(rows)} outcome variable(s) ({', '.join(cols)}) in {ds.name} (N = {max_n:,})."
+    )
+    return AnalysisResult(
+        analysis_type=analysis_type,
+        analysis_label=f"{label} (Ungrouped Summary)",
+        category="standard",
+        dataset_name=ds.name,
+        n_used=max_n,
+        n_dropped=len(ds.df) - max_n,
+        kpis=kpis,
+        tables=[table],
+        assumptions=assumptions,
+        notes=[note],
+        narrative=narrative,
+    )
+
+
 def run_t_independent(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     cols = _resolve_outcomes(req, exclude=req.group_var)
-    if not cols or not req.group_var:
-        raise ValueError("Independent-samples t-test requires at least one outcome and 'group_var'.")
+    if not cols:
+        raise ValueError("Independent-samples t-test requires at least one outcome variable.")
+    if not req.group_var:
+        return _ungrouped_summary_fallback(ds, req, cols, "t_independent", "Independent-Samples t-Test", parametric=True)
     require_columns(ds.df, [*cols, req.group_var])
 
     variant = "Student's" if req.equal_var else "Welch's"
@@ -648,8 +755,10 @@ def run_t_one_sample(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
 
 def run_mann_whitney(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     cols = _resolve_outcomes(req, exclude=req.group_var)
-    if not cols or not req.group_var:
-        raise ValueError("Mann–Whitney U test requires at least one outcome and 'group_var'.")
+    if not cols:
+        raise ValueError("Mann–Whitney U test requires at least one outcome variable.")
+    if not req.group_var:
+        return _ungrouped_summary_fallback(ds, req, cols, "mann_whitney", "Mann–Whitney U Test", parametric=False)
     require_columns(ds.df, [*cols, req.group_var])
 
     records: list[dict[str, Any]] = []
@@ -819,8 +928,10 @@ def run_wilcoxon(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
 
 def run_kruskal_wallis(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     cols = _resolve_outcomes(req, exclude=req.group_var)
-    if not cols or not req.group_var:
-        raise ValueError("Kruskal–Wallis test requires at least one outcome and 'group_var'.")
+    if not cols:
+        raise ValueError("Kruskal–Wallis test requires at least one outcome variable.")
+    if not req.group_var:
+        return _ungrouped_summary_fallback(ds, req, cols, "kruskal_wallis", "Kruskal–Wallis H Test", parametric=False)
     require_columns(ds.df, [*cols, req.group_var])
 
     omni_records: list[dict[str, Any]] = []

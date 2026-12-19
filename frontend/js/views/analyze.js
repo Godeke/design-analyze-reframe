@@ -20,9 +20,9 @@ function escapeHtml(val) {
     .replaceAll('"', "&quot;");
 }
 
-function makeSelectField(id, label, options, selectedVal = "", includeEmpty = false) {
+function makeSelectField(id, label, options, selectedVal = "", includeEmpty = false, emptyLabel = "— None —") {
   const opts = [];
-  if (includeEmpty) opts.push(`<option value="">— None —</option>`);
+  if (includeEmpty) opts.push(`<option value="" ${selectedVal === "" ? "selected" : ""}>${escapeHtml(emptyLabel)}</option>`);
   for (const opt of options) {
     const val = typeof opt === "string" ? opt : opt.value;
     const lbl = typeof opt === "string" ? opt : opt.label;
@@ -184,7 +184,16 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
     } else if (type === "t_independent" || type === "mann_whitney") {
       const defOut = new Set([pickDefault(["post_score", "outcome"], numCols)].filter(Boolean));
       htmlParts.push(makeCheckPills("outcomes", "Outcome Variable(s) (select 1 or more)", numCols, defOut));
-      htmlParts.push(makeSelectField("opt_group_var", "Two-Level Grouping Variable", binaryCols.length ? binaryCols : catCols, pickDefault(["site", "group", "remission"], binaryCols)));
+      htmlParts.push(
+        makeSelectField(
+          "opt_group_var",
+          "Two-Level Grouping Variable (optional)",
+          binaryCols.length ? binaryCols : catCols,
+          pickDefault(["site", "group", "remission"], binaryCols),
+          true,
+          "— None (Ungrouped Summary) —"
+        )
+      );
       if (type === "t_independent") {
         htmlParts.push(`<div class="field"><label class="checkbox-inline"><input type="checkbox" id="opt_equal_var" /> Assume equal variances (Student's t; unchecked = Welch's t)</label></div>`);
       }
@@ -198,7 +207,16 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
     } else if (type === "kruskal_wallis") {
       const defOut = new Set([pickDefault(["post_score", "improvement_ordinal", "outcome"], numCols)].filter(Boolean));
       htmlParts.push(makeCheckPills("outcomes", "Outcome Variable(s) (select 1 or more)", numCols, defOut));
-      htmlParts.push(makeSelectField("opt_group_var", "Grouping Factor", catCols, pickDefault(["treatment", "group", "site"], catCols)));
+      htmlParts.push(
+        makeSelectField(
+          "opt_group_var",
+          "Grouping Factor (optional)",
+          catCols,
+          pickDefault(["treatment", "group", "site"], catCols),
+          true,
+          "— None (Ungrouped Summary) —"
+        )
+      );
     } else if (type === "correlation") {
       htmlParts.push(makeSelectField("opt_var1", "Variable X", numCols, pickDefault(["baseline_score", "time"], numCols)));
       htmlParts.push(makeSelectField("opt_var2", "Variable Y", numCols, pickDefault(["post_score", "outcome"], numCols.slice(1))));
