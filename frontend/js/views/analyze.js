@@ -182,7 +182,8 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
       htmlParts.push(makeCheckPills("outcomes", "Numeric Variables", numCols, defVars));
       htmlParts.push(makeSelectField("opt_group_var", "Optional Stratify / Group By", catCols, "", true));
     } else if (type === "t_independent" || type === "mann_whitney") {
-      htmlParts.push(makeSelectField("opt_outcome", "Outcome Variable", numCols, pickDefault(["post_score", "outcome"], numCols)));
+      const defOut = new Set([pickDefault(["post_score", "outcome"], numCols)].filter(Boolean));
+      htmlParts.push(makeCheckPills("outcomes", "Outcome Variable(s) (select 1 or more)", numCols, defOut));
       htmlParts.push(makeSelectField("opt_group_var", "Two-Level Grouping Variable", binaryCols.length ? binaryCols : catCols, pickDefault(["site", "group", "remission"], binaryCols)));
       if (type === "t_independent") {
         htmlParts.push(`<div class="field"><label class="checkbox-inline"><input type="checkbox" id="opt_equal_var" /> Assume equal variances (Student's t; unchecked = Welch's t)</label></div>`);
@@ -191,10 +192,12 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
       htmlParts.push(makeSelectField("opt_var1", "Variable 1 (e.g., Post)", numCols, pickDefault(["post_score"], numCols)));
       htmlParts.push(makeSelectField("opt_var2", "Variable 2 (e.g., Baseline)", numCols, pickDefault(["baseline_score"], numCols.slice(1))));
     } else if (type === "t_one_sample") {
-      htmlParts.push(makeSelectField("opt_outcome", "Outcome Variable", numCols, pickDefault(["post_score", "outcome"], numCols)));
+      const defOut = new Set([pickDefault(["post_score", "outcome"], numCols)].filter(Boolean));
+      htmlParts.push(makeCheckPills("outcomes", "Outcome Variable(s) (select 1 or more)", numCols, defOut));
       htmlParts.push(`<div class="field"><label for="opt_mu0">Null Hypothesis Mean (μ₀)</label><input id="opt_mu0" type="number" step="0.5" value="50" /></div>`);
     } else if (type === "kruskal_wallis") {
-      htmlParts.push(makeSelectField("opt_outcome", "Outcome Variable", numCols, pickDefault(["post_score", "improvement_ordinal", "outcome"], numCols)));
+      const defOut = new Set([pickDefault(["post_score", "improvement_ordinal", "outcome"], numCols)].filter(Boolean));
+      htmlParts.push(makeCheckPills("outcomes", "Outcome Variable(s) (select 1 or more)", numCols, defOut));
       htmlParts.push(makeSelectField("opt_group_var", "Grouping Factor", catCols, pickDefault(["treatment", "group", "site"], catCols)));
     } else if (type === "correlation") {
       htmlParts.push(makeSelectField("opt_var1", "Variable X", numCols, pickDefault(["baseline_score", "time"], numCols)));
@@ -439,11 +442,11 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
     }
     setCheckPillsExcluded("predictors", predExcl);
 
-    // 6. Descriptives: Numeric Variables cannot include the active Stratify / Group By variable
-    if (analysisSelect.value === "descriptives") {
-      const descExcl = new Map();
-      if (groupVar) descExcl.set(groupVar, "Ineligible: selected as Stratify / Group By variable");
-      setCheckPillsExcluded("outcomes", descExcl);
+    // 6. Descriptives & Multi-outcome group tests: Outcomes cannot include the active Grouping variable
+    if (["descriptives", "t_independent", "mann_whitney", "kruskal_wallis"].includes(analysisSelect.value)) {
+      const grpExcl = new Map();
+      if (groupVar) grpExcl.set(groupVar, "Ineligible: selected as Grouping Variable");
+      setCheckPillsExcluded("outcomes", grpExcl);
     }
   }
 

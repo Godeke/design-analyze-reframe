@@ -275,3 +275,23 @@ def test_multi_input_completeness_across_models():
     rel_items = [row[0] for row in r_rel.json()["result"]["tables"][0]["rows"]]
     assert rel_items == items
 
+    # Multi-outcome batch means tests (t_independent, t_one_sample, mann_whitney, kruskal_wallis)
+    batch_outcomes = ["age", "baseline_score", "post_score"]
+    for cfg in (
+        {"analysis_type": "t_independent", "outcomes": batch_outcomes, "group_var": "site"},
+        {"analysis_type": "t_one_sample", "outcomes": batch_outcomes, "mu0": 50.0},
+        {"analysis_type": "mann_whitney", "outcomes": batch_outcomes, "group_var": "site"},
+        {"analysis_type": "kruskal_wallis", "outcomes": batch_outcomes, "group_var": "treatment"},
+    ):
+        rb = client.post("/api/analyze/run", json={"dataset_id": clin, **cfg})
+        assert rb.status_code == 200, f"Batch failed {cfg}: {rb.text}"
+        t1 = rb.json()["result"]["tables"][0]
+        assert len(t1["rows"]) == 3
+        assert "p (Holm)" in t1["columns"]
+        assert [row[0] for row in t1["rows"]] == batch_outcomes
+        if cfg["analysis_type"] == "t_independent":
+            assert rb.json()["result"]["plot_data"]["type"] == "group_means_multi"
+            svg = client.post("/api/review/analysis-plot?format=svg", json={"dataset_id": clin, **cfg})
+            assert svg.status_code == 200
+            assert "<svg" in svg.text
+
