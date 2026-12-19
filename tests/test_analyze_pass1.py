@@ -164,7 +164,11 @@ class TestM3GeneralLinearModels:
                 },
             )
             assert r_aov.status_code == 200
-            assert len(r_aov.json()["result"]["tables"]) == 2  # ANOVA + post-hoc
+            aov_body = r_aov.json()["result"]
+            assert len(aov_body["tables"]) == 3  # ANOVA + post-hoc for BOTH treatment and site
+            assert aov_body["design_bridge"]["extra_params"]["num_groups"] == 6  # 3 treatment × 2 site cells
+            assert aov_body["plot_data"]["type"] == "group_means_multi"
+            assert len(aov_body["plot_data"]["panels"]) == 2
 
         # MANOVA
         r_man = client.post(
@@ -226,3 +230,48 @@ class TestM3GeneralLinearModels:
         for fmt in ("html", "tex", "md"):
             rep = client.post(f"/api/review/analysis-report?format={fmt}", json=payload)
             assert rep.status_code == 200
+
+
+def test_multi_input_completeness_across_models():
+    """Verify multi-predictor, multi-outcome, and multi-item models report EVERY selected variable."""
+    clin = _load_sample("clinical_trial")
+
+    # OLS, RLM, QuantReg, WLS, GLM with 3 predictors -> every predictor name must appear in Table 1
+    preds = ["baseline_score", "age", "treatment"]
+    for cfg in (
+        {"analysis_type": "ols", "outcome": "post_score", "predictors": preds},
+        {"analysis_type": "robust_lm", "outcome": "post_score", "predictors": preds},
+        {"analysis_type": "quantile_reg", "outcome": "post_score", "predictors": preds, "quantiles": [0.25, 0.75]},
+        {"analysis_type": "wls", "outcome": "post_score", "predictors": preds},
+        {"analysis_type": "glm", "outcome": "remission", "predictors": preds, "glm_family": "binomial"},
+        {"analysis_type": "ordinal_reg", "outcome": "improvement_ordinal", "predictors": preds},
+    ):
+        r = client.post("/api/analyze/run", json={"dataset_id": clin, **cfg})
+        assert r.status_code == 200, f"Failed {cfg}: {r.text}"
+        md = r.json()["tables"]["markdown"]
+        for p in preds:
+            assert p in md, f"Predictor '{p}' missing from {cfg['analysis_type']} output"
+
+    # MANOVA with 3 outcomes and 2 predictors -> all 3 outcomes in Table 2, both predictors in Table 1
+    r_man = client.post(
+        "/api/analyze/run",
+        json={
+            "dataset_id": clin,
+            "analysis_type": "manova",
+            "outcomes": ["post_score", "biomarker_b", "age"],
+            "predictors": ["treatment", "site"],
+        },
+    )
+    assert r_man.status_code == 200
+    t1_effects = {row[0] for row in r_man.json()["result"]["tables"][0]["rows"]}
+    t2_outcomes = {row[0] for row in r_man.json()["result"]["tables"][1]["rows"]}
+    assert {"treatment", "site"} <= t1_effects
+    assert t2_outcomes == {"post_score", "biomarker_b", "age"}
+
+    # Reliability with 5 items -> all 5 items appear in Item-Total table
+    items = ["scale_item1", "scale_item2", "scale_item3", "scale_item4", "scale_item5"]
+    r_rel = client.post("/api/analyze/run", json={"dataset_id": clin, "analysis_type": "reliability", "items": items})
+    assert r_rel.status_code == 200
+    rel_items = [row[0] for row in r_rel.json()["result"]["tables"][0]["rows"]]
+    assert rel_items == items
+

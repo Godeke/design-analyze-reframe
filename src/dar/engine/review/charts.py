@@ -233,7 +233,11 @@ def render_analysis_plot(
         plt.close(fig)
         return buf.getvalue()
 
-    fig, ax = plt.subplots(figsize=(7.2, 4.4), dpi=dpi if fmt == "png" else 120)
+    fig_h = 4.4
+    if ptype == "coefficients":
+        n_terms = len(plot_data.get("terms", []))
+        fig_h = max(4.2, 0.36 * n_terms + 1.4)
+    fig, ax = plt.subplots(figsize=(7.2, fig_h), dpi=dpi if fmt == "png" else 120)
     fig.patch.set_facecolor("white")
     ax.set_facecolor("white")
 

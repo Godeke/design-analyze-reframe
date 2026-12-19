@@ -54,7 +54,7 @@ def _coef_plot_data(title: str, terms: list[str], ests: list[float], lows: list[
         "title": title,
         "x_label": x_label,
         "ref_line": 0.0,
-        "terms": items[:15],
+        "terms": items[:30],
     }
 
 
@@ -351,41 +351,51 @@ def run_anova_ancova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         )
     ]
 
-    # Group means + plot data for primary factor
-    primary_factor = factors[0]
-    grp_arrays: list[np.ndarray] = []
-    plot_groups: list[dict[str, Any]] = []
-    for name, g in sub.groupby(primary_factor, observed=False):
-        arr = g[req.outcome].to_numpy(dtype=float)
-        grp_arrays.append(arr)
-        m = float(np.mean(arr))
-        sd = float(np.std(arr, ddof=1)) if len(arr) > 1 else 0.0
-        ci_h = float(stats.t.ppf(0.975, len(arr) - 1) * sd / math.sqrt(len(arr))) if len(arr) > 1 else 0.0
-        plot_groups.append({"label": str(name), "mean": round(m, 4), "ci_low": round(m - ci_h, 4), "ci_high": round(m + ci_h, 4), "n": len(arr)})
-
-    # Post-hoc comparisons on primary factor if >= 2 levels
-    if req.posthoc != "none" and len(plot_groups) >= 2:
-        if req.posthoc == "tukey":
-            tk = pairwise_tukeyhsd(endog=sub[req.outcome].to_numpy(dtype=float), groups=sub[primary_factor].astype(str), alpha=req.alpha)
-            tk_rows = [
-                [f"{r[0]} − {r[1]}", fmt_num(float(r[2]), 3), fmt_p(float(r[3])), f"[{float(r[4]):.3f}, {float(r[5]):.3f}]", "Yes" if bool(r[6]) else "No"]
-                for r in tk._results_table.data[1:]
-            ]
-            tables.append(
-                ResultTable(
-                    title=f"Tukey HSD Post-Hoc Comparisons ({primary_factor})",
-                    columns=["Contrast", "Mean Diff", "p (adj)", "95% CI", "Reject H₀"],
-                    rows=tk_rows,
-                    align=["left", "right", "right", "right", "right"],
-                )
+    # Group means, post-hoc comparisons, and plot panels across ALL selected grouping factors
+    factor_panels: list[dict[str, Any]] = []
+    for fac in factors:
+        fac_groups: list[dict[str, Any]] = []
+        for name, g in sub.groupby(fac, observed=False):
+            arr = g[req.outcome].to_numpy(dtype=float)
+            m = float(np.mean(arr))
+            sd = float(np.std(arr, ddof=1)) if len(arr) > 1 else 0.0
+            ci_h = float(stats.t.ppf(0.975, len(arr) - 1) * sd / math.sqrt(len(arr))) if len(arr) > 1 else 0.0
+            fac_groups.append(
+                {
+                    "label": str(name),
+                    "mean": round(m, 4),
+                    "ci_low": round(m - ci_h, 4),
+                    "ci_high": round(m + ci_h, 4),
+                    "n": len(arr),
+                }
             )
-        elif req.posthoc == "games_howell":
-            tables.append(_games_howell(sub, req.outcome, primary_factor, alpha=req.alpha))
-        elif req.posthoc == "holm":
-            tables.append(_holm_pairwise(sub, req.outcome, primary_factor))
+        factor_panels.append({"variable": f"{req.outcome} by {fac}", "groups": fac_groups})
 
+        if req.posthoc != "none" and len(fac_groups) >= 2:
+            if req.posthoc == "tukey":
+                tk = pairwise_tukeyhsd(endog=sub[req.outcome].to_numpy(dtype=float), groups=sub[fac].astype(str), alpha=req.alpha)
+                tk_rows = [
+                    [f"{r[0]} − {r[1]}", fmt_num(float(r[2]), 3), fmt_p(float(r[3])), f"[{float(r[4]):.3f}, {float(r[5]):.3f}]", "Yes" if bool(r[6]) else "No"]
+                    for r in tk._results_table.data[1:]
+                ]
+                tables.append(
+                    ResultTable(
+                        title=f"Tukey HSD Post-Hoc Comparisons ({fac})",
+                        columns=["Contrast", "Mean Diff", "p (adj)", "95% CI", "Reject H₀"],
+                        rows=tk_rows,
+                        align=["left", "right", "right", "right", "right"],
+                    )
+                )
+            elif req.posthoc == "games_howell":
+                tables.append(_games_howell(sub, req.outcome, fac, alpha=req.alpha))
+            elif req.posthoc == "holm":
+                tables.append(_holm_pairwise(sub, req.outcome, fac))
+
+    # Levene's homogeneity test across full factorial cells (matching SPSS GLM)
+    cell_arrays = [g[req.outcome].to_numpy(dtype=float) for _, g in sub.groupby(factors if len(factors) > 1 else factors[0], observed=False)]
+    levene_scope = " × ".join(factors)
     assumptions = [
-        levene_check(grp_arrays, f"Homogeneity of Variance ({primary_factor}, Levene)"),
+        levene_check(cell_arrays, f"Homogeneity of Variance ({levene_scope} cells, Levene)"),
         shapiro_check(np.asarray(fit.resid, dtype=float), "Residual Normality (Shapiro–Wilk)"),
     ]
 
@@ -409,8 +419,21 @@ def run_anova_ancova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         total_n=n_used,
         effect_size=round(min(max(cohens_f, 0.05), 3.0), 3),
         effect_label=f"Observed f = {cohens_f:.3f} (η²_p = {primary_eta2:.3f})",
-        extra_params={"num_groups": max(2, len(plot_groups)), "numerator_df": primary_df1},
+        extra_params={"num_groups": max(2, len(cell_arrays)), "numerator_df": primary_df1},
     )
+    if len(factor_panels) == 1:
+        plot_data: dict[str, Any] = {
+            "type": "group_means",
+            "title": f"{req.outcome} by {factors[0]} (Mean ± 95% CI)",
+            "y_label": req.outcome,
+            "groups": factor_panels[0]["groups"],
+        }
+    else:
+        plot_data = {
+            "type": "group_means_multi",
+            "title": f"{req.outcome} Group Means (95% CI) Across All Factors",
+            "panels": factor_panels[:8],
+        }
     return AnalysisResult(
         analysis_type="anova",
         analysis_label=f"{label} (Type {req.ss_type} SS)",
@@ -422,7 +445,7 @@ def run_anova_ancova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         tables=tables,
         assumptions=assumptions,
         narrative=narrative,
-        plot_data={"type": "group_means", "title": f"{req.outcome} by {primary_factor} (Mean ± 95% CI)", "y_label": req.outcome, "groups": plot_groups},
+        plot_data=plot_data,
         design_bridge=bridge,
     )
 

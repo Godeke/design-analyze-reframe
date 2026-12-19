@@ -140,6 +140,7 @@ def run_descriptives(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         else f"Descriptive statistics and Shapiro–Wilk normality diagnostics were computed across {len(rows)} "
         f"variable(s) in {ds.name} (N = {n_used:,})."
     )
+    notes: list[str] = []
     if len(panels) == 1:
         plot_data: dict[str, Any] | None = {
             "type": "group_means",
@@ -148,10 +149,12 @@ def run_descriptives(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
             "groups": panels[0]["groups"],
         }
     elif len(panels) > 1:
+        if len(panels) > 12:
+            notes.append(f"All {len(panels)} variables are included in Table 1; the figure displays the first 12 panels for legibility.")
         plot_data = {
             "type": "group_means_multi",
             "title": f"Group Means (95% CI) Stratified by {req.group_var}",
-            "panels": panels[:8],
+            "panels": panels[:12],
         }
     else:
         plot_data = None
@@ -165,6 +168,7 @@ def run_descriptives(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         kpis=kpis,
         tables=[table],
         assumptions=assumptions,
+        notes=notes,
         narrative=narrative,
         plot_data=plot_data,
     )
