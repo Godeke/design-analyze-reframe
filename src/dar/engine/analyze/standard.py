@@ -40,7 +40,7 @@ def run_descriptives(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
 
     rows: list[list[Any]] = []
     assumptions: list[AssumptionCheck] = []
-    plot_groups: list[dict[str, Any]] = []
+    panels: list[dict[str, Any]] = []
 
     def _stats_row(label: str, arr: np.ndarray) -> list[Any]:
         n = len(arr)
@@ -53,7 +53,7 @@ def run_descriptives(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         skew = float(stats.skew(arr, bias=False)) if (n > 2 and sd > 0.0) else float("nan")
         kurt = float(stats.kurtosis(arr, bias=False)) if (n > 3 and sd > 0.0) else float("nan")
         chk = shapiro_check(arr, label=f"Shapiro–Wilk ({label})")
-        if len(assumptions) < 12:
+        if len(assumptions) < 24:
             assumptions.append(chk)
         return [
             label,
@@ -71,32 +71,43 @@ def run_descriptives(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         ]
 
     if req.group_var:
-        primary_col = cols[0]
-        sub = ds.df[[primary_col, req.group_var]].dropna()
-        sub[primary_col] = coerce_numeric(sub[primary_col], primary_col)
-        sub = sub.dropna()
-        for grp_name, gdf in sub.groupby(req.group_var, observed=False):
-            arr = gdf[primary_col].to_numpy(dtype=float)
-            if len(arr) == 0:
-                continue
-            rows.append(_stats_row(f"{primary_col} | {grp_name}", arr))
-            ci_half = (
-                float(stats.t.ppf(0.975, len(arr) - 1) * np.std(arr, ddof=1) / math.sqrt(len(arr)))
-                if len(arr) > 1
-                else 0.0
-            )
-            plot_groups.append(
-                {
-                    "label": str(grp_name),
-                    "mean": round(float(np.mean(arr)), 4),
-                    "ci_low": round(float(np.mean(arr) - ci_half), 4),
-                    "ci_high": round(float(np.mean(arr) + ci_half), 4),
-                    "n": int(len(arr)),
-                }
-            )
-        n_used = len(sub)
+        strat_cols = [c for c in cols if c != req.group_var]
+        if not strat_cols:
+            raise ValueError("Select at least one numeric variable distinct from the grouping variable.")
+        valid_grp_mask = ds.df[req.group_var].notna()
+        n_used = int(valid_grp_mask.sum())
         n_dropped = len(ds.df) - n_used
-        title = f"Descriptive Statistics for {primary_col} by {req.group_var}"
+        for col in strat_cols:
+            sub = ds.df.loc[valid_grp_mask, [col, req.group_var]].copy()
+            sub[col] = coerce_numeric(sub[col], col)
+            sub = sub.dropna()
+            col_groups: list[dict[str, Any]] = []
+            for grp_name, gdf in sub.groupby(req.group_var, observed=False):
+                arr = gdf[col].to_numpy(dtype=float)
+                if len(arr) == 0:
+                    continue
+                rows.append(_stats_row(f"{col} | {grp_name}", arr))
+                ci_half = (
+                    float(stats.t.ppf(0.975, len(arr) - 1) * np.std(arr, ddof=1) / math.sqrt(len(arr)))
+                    if len(arr) > 1
+                    else 0.0
+                )
+                col_groups.append(
+                    {
+                        "label": str(grp_name),
+                        "mean": round(float(np.mean(arr)), 4),
+                        "ci_low": round(float(np.mean(arr) - ci_half), 4),
+                        "ci_high": round(float(np.mean(arr) + ci_half), 4),
+                        "n": int(len(arr)),
+                    }
+                )
+            if col_groups:
+                panels.append({"variable": col, "groups": col_groups})
+        title = (
+            f"Descriptive Statistics for {strat_cols[0]} by {req.group_var}"
+            if len(strat_cols) == 1
+            else f"Descriptive Statistics ({len(strat_cols)} Variables) Stratified by {req.group_var}"
+        )
     else:
         n_used = len(ds.df)
         n_dropped = 0
@@ -115,18 +126,35 @@ def run_descriptives(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         note="Skewness and excess kurtosis are bias-corrected; Shapiro p < .05 indicates departure from normality.",
     )
     kpis = [
-        KpiMetric(label="Variables / Strata", value=str(len(rows)), sub=ds.name),
+        KpiMetric(
+            label="Variables / Strata",
+            value=f"{len(panels) if panels else len(rows)} / {len(rows)}" if req.group_var else str(len(rows)),
+            sub=f"Stratified by {req.group_var}" if req.group_var else ds.name,
+        ),
         KpiMetric(label="Observations", value=f"{n_used:,}", sub=f"{n_dropped} dropped" if n_dropped else "Complete cases"),
     ]
     narrative = (
-        f"Descriptive statistics and Shapiro–Wilk normality diagnostics were computed across {len(rows)} "
-        f"variable(s)/strata in {ds.name} (N = {n_used:,})."
+        f"Descriptive statistics and Shapiro–Wilk normality diagnostics were computed across "
+        f"{len(panels)} variable(s) stratified by {req.group_var} ({len(rows)} strata total) in {ds.name} (N = {n_used:,})."
+        if req.group_var
+        else f"Descriptive statistics and Shapiro–Wilk normality diagnostics were computed across {len(rows)} "
+        f"variable(s) in {ds.name} (N = {n_used:,})."
     )
-    plot_data = (
-        {"type": "group_means", "title": f"Group Means (95% CI): {cols[0]} by {req.group_var}", "y_label": cols[0], "groups": plot_groups}
-        if plot_groups
-        else None
-    )
+    if len(panels) == 1:
+        plot_data: dict[str, Any] | None = {
+            "type": "group_means",
+            "title": f"Group Means (95% CI): {panels[0]['variable']} by {req.group_var}",
+            "y_label": panels[0]["variable"],
+            "groups": panels[0]["groups"],
+        }
+    elif len(panels) > 1:
+        plot_data = {
+            "type": "group_means_multi",
+            "title": f"Group Means (95% CI) Stratified by {req.group_var}",
+            "panels": panels[:8],
+        }
+    else:
+        plot_data = None
     return AnalysisResult(
         analysis_type="descriptives",
         analysis_label="Descriptive Statistics & Normality",

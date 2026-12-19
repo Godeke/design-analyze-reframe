@@ -172,8 +172,67 @@ def render_analysis_plot(
     fmt: Literal["svg", "png"] = "svg",
     dpi: int = 300,
 ) -> bytes:
-    """Render publication-grade group-mean, coefficient forest, or scatter figures."""
+    """Render publication-grade group-mean, multi-panel, coefficient forest, or scatter figures."""
     ptype = plot_data.get("type")
+
+    if ptype == "group_means_multi":
+        panels = plot_data.get("panels", [])
+        n_panels = max(len(panels), 1)
+        ncols = 2 if n_panels > 1 else 1
+        nrows = (n_panels + ncols - 1) // ncols
+        fig, axes = plt.subplots(
+            nrows,
+            ncols,
+            figsize=(7.6, max(3.2, 2.75 * nrows)),
+            dpi=dpi if fmt == "png" else 120,
+            squeeze=False,
+        )
+        fig.patch.set_facecolor("white")
+        flat_axes = [ax for row in axes for ax in row]
+        for idx, ax in enumerate(flat_axes):
+            if idx >= len(panels):
+                ax.set_visible(False)
+                continue
+            panel = panels[idx]
+            groups = panel.get("groups", [])
+            xs = list(range(len(groups)))
+            means = [g["mean"] for g in groups]
+            yerr_low = [max(0.0, g["mean"] - g["ci_low"]) for g in groups]
+            yerr_high = [max(0.0, g["ci_high"] - g["mean"]) for g in groups]
+            labels = [f"{g['label']}\n(n={g['n']})" for g in groups]
+            ax.set_facecolor("white")
+            ax.errorbar(
+                xs,
+                means,
+                yerr=[yerr_low, yerr_high],
+                fmt="o",
+                color=PRIMARY_COLOR,
+                ecolor="#334155",
+                elinewidth=1.6,
+                capsize=5,
+                markersize=6.5,
+                zorder=4,
+            )
+            ax.set_xticks(xs)
+            ax.set_xticklabels(labels, fontsize=8.2)
+            ax.set_ylabel(panel.get("variable", ""), fontsize=9, fontweight="semibold", color="#0F172A")
+            ax.set_title(panel.get("variable", ""), loc="left", fontsize=9.8, fontweight="bold", color="#0F172A", pad=6)
+            ax.grid(axis="y", linestyle="-", linewidth=0.5, color="#E2E8F0")
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
+            ax.spines["left"].set_color("#334155")
+            ax.spines["bottom"].set_color("#334155")
+
+        fig.suptitle(plot_data.get("title", "Stratified Group Means (95% CI)"), x=0.02, ha="left", fontsize=11.5, fontweight="bold", color="#0F172A", y=0.995)
+        fig.tight_layout(rect=[0, 0, 1, 0.96])
+        buf = io.BytesIO()
+        if fmt == "svg":
+            fig.savefig(buf, format="svg", bbox_inches="tight")
+        else:
+            fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight")
+        plt.close(fig)
+        return buf.getvalue()
+
     fig, ax = plt.subplots(figsize=(7.2, 4.4), dpi=dpi if fmt == "png" else 120)
     fig.patch.set_facecolor("white")
     ax.set_facecolor("white")

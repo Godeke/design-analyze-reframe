@@ -95,7 +95,7 @@ class TestM2StandardAnalyses:
 
         cases = [
             {"analysis_type": "descriptives", "outcomes": ["baseline_score", "post_score"]},
-            {"analysis_type": "descriptives", "outcomes": ["post_score"], "group_var": "treatment"},
+            {"analysis_type": "descriptives", "outcomes": ["age", "baseline_score", "post_score"], "group_var": "treatment"},
             {"analysis_type": "t_independent", "outcome": "post_score", "group_var": "site", "equal_var": False},
             {"analysis_type": "t_independent", "outcome": "post_score", "group_var": "site", "equal_var": True},
             {"analysis_type": "t_paired", "var1": "post_score", "var2": "baseline_score"},
@@ -119,6 +119,21 @@ class TestM2StandardAnalyses:
             assert "<table" in body["tables"]["html"]
             assert "\\toprule" in body["tables"]["latex"]
             assert len(body["result"]["narrative"]) > 20
+
+        # Regression: multi-variable stratified descriptives must include all variables × strata + render multi-panel SVG
+        strat_payload = {
+            "dataset_id": ds_id,
+            "analysis_type": "descriptives",
+            "outcomes": ["age", "baseline_score", "post_score"],
+            "group_var": "treatment",
+        }
+        r_strat = client.post("/api/analyze/run", json=strat_payload)
+        assert r_strat.status_code == 200
+        strat_rows = r_strat.json()["result"]["tables"][0]["rows"]
+        assert len(strat_rows) == 9  # 3 variables × 3 treatment arms
+        svg_strat = client.post("/api/review/analysis-plot?format=svg", json=strat_payload)
+        assert svg_strat.status_code == 200
+        assert "<svg" in svg_strat.text
 
 
 class TestM3GeneralLinearModels:
