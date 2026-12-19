@@ -114,8 +114,15 @@ def summarize_dataset(ds: StoredDataset, preview_limit: int = 12) -> DatasetSumm
         non_null = ser.dropna()
         samples = [_clean_json_val(v) for v in non_null.unique()[:5]]
         inf_type = _infer_variable_type(ser)
+        n_uniq = int(non_null.nunique())
+        is_int_like = pd.api.types.is_integer_dtype(ser) or (
+            pd.api.types.is_numeric_dtype(ser)
+            and n_uniq <= 20
+            and len(non_null) > 0
+            and bool(np.allclose(non_null.to_numpy(dtype=float), np.round(non_null.to_numpy(dtype=float))))
+        )
         levels: list[str] = []
-        if inf_type in ("categorical", "binary") and int(non_null.nunique()) <= 50:
+        if (inf_type in ("categorical", "binary") or is_int_like or str(col) in ds.value_labels) and 2 <= n_uniq <= 50:
             levels = sorted(str(v) for v in non_null.unique().tolist())
         val_lbls = {str(k): str(v) for k, v in ds.value_labels.get(col, {}).items()}
         variables.append(

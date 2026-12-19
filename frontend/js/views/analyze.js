@@ -96,6 +96,27 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
       .map((v) => v.name);
   }
 
+  function getGroupingCols() {
+    if (!state.dataset) return [];
+    return state.dataset.variables
+      .filter(
+        (v) =>
+          v.inferred_type === "categorical" ||
+          v.inferred_type === "binary" ||
+          (v.levels && v.levels.length >= 2 && v.levels.length <= 20) ||
+          (v.value_labels && Object.keys(v.value_labels).length >= 2)
+      )
+      .map((v) => v.name);
+  }
+
+  function getMultiClassCols() {
+    if (!state.dataset) return [];
+    const multi = state.dataset.variables
+      .filter((v) => !v.name.endsWith("_id") && v.levels && v.levels.length >= 3 && v.levels.length <= 20)
+      .map((v) => v.name);
+    return multi.length ? multi : getGroupingCols();
+  }
+
   function getColsByType(types) {
     if (!state.dataset) return [];
     return state.dataset.variables.filter((v) => types.includes(v.inferred_type)).map((v) => v.name);
@@ -168,9 +189,9 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
     if (!state.dataset) return;
     const type = analysisSelect.value;
     const numCols = getNumericCols();
-    const catCols = getColsByType(["categorical", "binary"]);
+    const catCols = getGroupingCols();
+    const multiClassCols = getMultiClassCols();
     const cols = allCols();
-    const binaryCols = state.dataset.variables.filter((v) => v.n_unique === 2).map((v) => v.name);
     const idCandidates = state.dataset.variables
       .filter((v) => v.n_unique >= 3 && v.n_unique < state.dataset.n_rows)
       .map((v) => v.name);
@@ -261,6 +282,7 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
       htmlParts.push(makeCheckPills("outcomes", "Dependent Outcomes (≥ 2)", numCols, defOuts));
       const defPreds = new Set([pickDefault(["treatment", "group"], cols)].filter(Boolean));
       htmlParts.push(makeCheckPills("predictors", "Factors / Covariates", cols.filter((c) => !c.endsWith("_id")), defPreds));
+      htmlParts.push(`<div class="field"><label class="checkbox-inline"><input type="checkbox" id="opt_interactions" /> Include interactions</label></div>`);
     } else if (type === "ols" || type === "robust_lm" || type === "quantile_reg" || type === "wls") {
       const defOutcome = pickDefault(["post_score", "outcome"], numCols);
       htmlParts.push(makeSelectField("opt_outcome", "Outcome Variable (Y)", numCols, defOutcome));
@@ -326,11 +348,19 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
           ], "auto")}
         </div>
         <div class="field-row">
-          <div class="field"><label for="opt_tweedie_power">Tweedie Power (p ∈ [1, 2])</label><input id="opt_tweedie_power" type="number" step="0.1" min="1.0" max="2.0" value="1.5" /></div>
-          <div class="field"><label for="opt_nb_alpha">NB Dispersion (α)</label><input id="opt_nb_alpha" type="number" step="0.2" min="0.05" max="20" value="1.0" /></div>
-        </div>`);
+          <div class="field hidden" id="wrap_tweedie_power"><label for="opt_tweedie_power">Tweedie Power (p ∈ [1, 2])</label><input id="opt_tweedie_power" type="number" step="0.1" min="1.0" max="2.0" value="1.5" /></div>
+          <div class="field hidden" id="wrap_nb_alpha"><label for="opt_nb_alpha">NB Dispersion (α)</label><input id="opt_nb_alpha" type="number" step="0.2" min="0.05" max="20" value="1.0" /></div>
+        </div>
+        <div class="field"><label class="checkbox-inline"><input type="checkbox" id="opt_interactions" /> Include interactions</label></div>`);
     } else if (type === "ordinal_reg" || type === "multinomial_logit") {
-      htmlParts.push(makeSelectField("opt_outcome", type === "ordinal_reg" ? "Ordered Outcome (e.g., Likert 1–5)" : "Categorical Outcome (≥ 3 classes)", cols.filter((c) => !c.endsWith("_id")), pickDefault(type === "ordinal_reg" ? ["improvement_ordinal"] : ["treatment", "improvement_ordinal"], cols)));
+      htmlParts.push(
+        makeSelectField(
+          "opt_outcome",
+          type === "ordinal_reg" ? "Ordered Outcome (≥ 3 levels, e.g., Likert)" : "Categorical Outcome (≥ 3 classes)",
+          multiClassCols,
+          pickDefault(type === "ordinal_reg" ? ["improvement_ordinal"] : ["treatment", "improvement_ordinal"], multiClassCols)
+        )
+      );
       const predPool = cols.filter((c) => !c.endsWith("_id"));
       const defPreds = new Set(["treatment", "baseline_score", "age"].filter((c) => predPool.includes(c)).slice(0, 2));
       htmlParts.push(makeCheckPills("predictors", "Predictors", predPool, defPreds));
@@ -372,12 +402,22 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
             { value: "ar1", label: "AR(1) Autoregressive" },
             { value: "independence", label: "Independence" },
           ], "exchangeable")}
-        </div>`);
+        </div>
+        <div class="field"><label class="checkbox-inline"><input type="checkbox" id="opt_interactions" /> Include interactions</label></div>`);
     }
 
     dynamicFields.innerHTML = htmlParts.join("");
     renderDefineGroupsPicker();
+    syncGlmExtras();
     syncRoleExclusions();
+  }
+
+  function syncGlmExtras() {
+    const fam = valOf("opt_glm_family");
+    const tw = document.getElementById("wrap_tweedie_power");
+    const nb = document.getElementById("wrap_nb_alpha");
+    if (tw) tw.classList.toggle("hidden", fam !== "tweedie");
+    if (nb) nb.classList.toggle("hidden", fam !== "negative_binomial");
   }
 
   function renderDefineGroupsPicker() {
@@ -694,6 +734,8 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign }) 
     if (e.target.matches("#opt_group_var")) {
       renderDefineGroupsPicker();
       syncRoleExclusions();
+    } else if (e.target.matches("#opt_glm_family")) {
+      syncGlmExtras();
     } else if (
       e.target.matches(
         "#opt_outcome, #opt_cluster_var, #opt_var1, #opt_var2, #opt_group_level_1, #opt_group_level_2, input[name='categorical_predictors'], input[name='outcomes']"
