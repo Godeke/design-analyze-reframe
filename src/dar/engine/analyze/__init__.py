@@ -1,1 +1,1 @@
-"""Analyze pillar: SPSS-style statistical analyses (Phase 2)."""
+"""Analyze pillar: SPSS-style standard tests, General Linear Models, and Generalized Models."""

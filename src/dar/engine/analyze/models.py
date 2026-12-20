@@ -104,6 +104,8 @@ class AnalyzeRequest(BaseModel):
     var2: str | None = None
     items: list[str] = Field(default_factory=list)
     cluster_var: str | None = None
+    time_var: str | None = None
+    between_var: str | None = None
     random_slope_var: str | None = None
     weight_var: str | None = None
     offset_var: str | None = None

@@ -252,6 +252,7 @@ class TestWilkinsonInvarianceAndEdgeCases:
             (clin, {"analysis_type": "reliability", "items": ["scale_item1", "scale_item2", "scale_item3", "scale_item4", "scale_item5"]}),
             (clin, {"analysis_type": "ols", "outcome": "post_score", "predictors": ["baseline_score", "treatment", "age"]}),
             (clin, {"analysis_type": "anova", "outcome": "post_score", "categorical_predictors": ["treatment", "site"], "include_interactions": True}),
+            (longi, {"analysis_type": "rm_anova", "outcome": "outcome", "cluster_var": "subject_id", "time_var": "time", "between_var": "group"}),
             (clin, {"analysis_type": "manova", "outcomes": ["post_score", "biomarker_b"], "predictors": ["treatment"]}),
             (longi, {"analysis_type": "mixed_lm", "outcome": "outcome", "cluster_var": "subject_id", "predictors": ["time", "group"]}),
             (clin, {"analysis_type": "robust_lm", "outcome": "post_score", "predictors": ["baseline_score", "treatment"]}),

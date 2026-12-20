@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import os
+import re
 import tempfile
 import uuid
 from dataclasses import dataclass, field
@@ -19,7 +21,6 @@ SUPPORTED_EXTENSIONS = {
     ".csv": "csv",
     ".tsv": "tsv",
     ".xlsx": "excel",
-    ".xls": "excel",
     ".sav": "spss",
     ".zsav": "spss",
     ".dta": "stata",
@@ -39,22 +40,62 @@ class StoredDataset:
     notes: list[str] = field(default_factory=list)
 
 
+_SESSION_RE = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def normalize_session_id(raw: str | None) -> str:
+    """Sanitize a caller-provided X-DAR-Session header, defaulting to 'local'."""
+    if not raw:
+        return "local"
+    cleaned = _SESSION_RE.sub("", raw.strip())[:64]
+    return cleaned or "local"
+
+
 class DatasetStore:
-    """In-memory local-first workspace store (replaceable by persistent/cloud storage later)."""
+    """Session-scoped, bounded LRU workspace store (local-first & multi-user hosted-ready)."""
 
-    def __init__(self) -> None:
-        self._datasets: dict[str, StoredDataset] = {}
+    def __init__(
+        self,
+        max_datasets_per_session: int | None = None,
+        max_sessions: int | None = None,
+    ) -> None:
+        self.max_datasets_per_session = max_datasets_per_session or int(
+            os.environ.get("DAR_MAX_DATASETS_PER_SESSION", "20")
+        )
+        self.max_sessions = max_sessions or int(os.environ.get("DAR_MAX_SESSIONS", "200"))
+        self._sessions: OrderedDict[str, OrderedDict[str, StoredDataset]] = OrderedDict()
 
-    def put(self, ds: StoredDataset) -> DatasetSummary:
-        self._datasets[ds.dataset_id] = ds
+    def _bucket(self, session_id: str, create: bool = False) -> OrderedDict[str, StoredDataset]:
+        sid = normalize_session_id(session_id)
+        if sid in self._sessions:
+            self._sessions.move_to_end(sid)
+            return self._sessions[sid]
+        if not create:
+            return OrderedDict()
+        while len(self._sessions) >= self.max_sessions:
+            self._sessions.popitem(last=False)
+        bucket: OrderedDict[str, StoredDataset] = OrderedDict()
+        self._sessions[sid] = bucket
+        return bucket
+
+    def put(self, ds: StoredDataset, session_id: str = "local") -> DatasetSummary:
+        bucket = self._bucket(session_id, create=True)
+        if ds.dataset_id in bucket:
+            bucket.move_to_end(ds.dataset_id)
+        bucket[ds.dataset_id] = ds
+        while len(bucket) > self.max_datasets_per_session:
+            bucket.popitem(last=False)
         return summarize_dataset(ds)
 
-    def get(self, dataset_id: str) -> StoredDataset:
-        if dataset_id not in self._datasets:
+    def get(self, dataset_id: str, session_id: str = "local") -> StoredDataset:
+        bucket = self._bucket(session_id, create=False)
+        if dataset_id not in bucket:
             raise KeyError(f"Dataset '{dataset_id}' not found. Load a file or sample dataset first.")
-        return self._datasets[dataset_id]
+        bucket.move_to_end(dataset_id)
+        return bucket[dataset_id]
 
-    def list_summaries(self) -> list[dict[str, Any]]:
+    def list_summaries(self, session_id: str = "local") -> list[dict[str, Any]]:
+        bucket = self._bucket(session_id, create=False)
         return [
             {
                 "dataset_id": ds.dataset_id,
@@ -63,11 +104,12 @@ class DatasetStore:
                 "n_rows": int(len(ds.df)),
                 "n_cols": int(len(ds.df.columns)),
             }
-            for ds in self._datasets.values()
+            for ds in bucket.values()
         ]
 
-    def delete(self, dataset_id: str) -> None:
-        self._datasets.pop(dataset_id, None)
+    def delete(self, dataset_id: str, session_id: str = "local") -> None:
+        bucket = self._bucket(session_id, create=False)
+        bucket.pop(dataset_id, None)
 
 
 def _clean_json_val(val: Any) -> Any:
@@ -174,6 +216,11 @@ def _extract_pyreadstat_metadata(meta: Any) -> tuple[dict[str, str], dict[str, d
 def load_dataset_from_bytes(filename: str, content: bytes) -> StoredDataset:
     """Parse CSV, TSV, Excel, SPSS (.sav/.zsav), Stata (.dta), or SAS (.sas7bdat/.xpt)."""
     ext = Path(filename).suffix.lower()
+    if ext == ".xls":
+        raise ValueError(
+            "Legacy binary Excel (.xls) files are not supported by openpyxl. "
+            "Please save the workbook as .xlsx or .csv and upload again."
+        )
     if ext not in SUPPORTED_EXTENSIONS:
         supported = ", ".join(sorted(SUPPORTED_EXTENSIONS))
         raise ValueError(f"Unsupported file format '{ext}'. Supported formats: {supported}.")

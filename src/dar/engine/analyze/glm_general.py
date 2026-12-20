@@ -23,8 +23,10 @@ from dar.engine.analyze._helpers import (
     build_treatment_rhs,
     clean_term_name,
     coerce_numeric,
+    fmt_ci,
     fmt_num,
     fmt_p,
+    format_level_label,
     holm_adjust,
     levene_check,
     q,
@@ -89,7 +91,7 @@ def _games_howell(sub: pd.DataFrame, outcome: str, group_var: str, alpha: float 
                 fmt_num(df, 1),
                 fmt_num(t_val, 3),
                 fmt_p(p_val),
-                f"[{diff - half:.3f}, {diff + half:.3f}]",
+                fmt_ci(diff - half, diff + half, 3),
             ]
         )
     return ResultTable(
@@ -171,7 +173,7 @@ def run_ols(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
             else:
                 vif_str = "1.00"
 
-        coef_rows.append([lbl, fmt_num(est), fmt_num(se), std_b, fmt_num(t_val), fmt_p(p_val), f"[{lo:.3f}, {hi:.3f}]", vif_str])
+        coef_rows.append([lbl, fmt_num(est), fmt_num(se), std_b, fmt_num(t_val), fmt_p(p_val), fmt_ci(lo, hi), vif_str])
         terms_clean.append(lbl)
         ests.append(est)
         lows.append(lo)
@@ -221,14 +223,14 @@ def run_ols(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
             columns=["Term", "B", "SE", "β (Std.)", "t", "p", "95% CI", "VIF"],
             rows=coef_rows,
             align=["left"] + ["right"] * 7,
-            note=f"Model fit: R² = {r2:.3f}, Adjusted R² = {adj_r2:.3f}, F({int(fit.df_model)}, {int(fit.df_resid)}) = {f_stat:.2f}, p {fmt_p(f_p)}, AIC = {fit.aic:.1f}, BIC = {fit.bic:.1f}.",
+            note=f"Model fit: R² = {fmt_num(r2, 3)}, Adjusted R² = {fmt_num(adj_r2, 3)}, F({int(fit.df_model)}, {int(fit.df_resid)}) = {fmt_num(f_stat, 2)}, p {fmt_p(f_p)}, AIC = {fmt_num(float(fit.aic), 1)}, BIC = {fmt_num(float(fit.bic), 1)}.",
         )
     ]
     kpis = [
-        KpiMetric(label="R² / Adj. R²", value=f"{r2:.3f}", sub=f"Adjusted R² = {adj_r2:.3f}"),
-        KpiMetric(label="Omnibus F", value=f"{f_stat:.2f}", sub=f"df=({int(fit.df_model)}, {int(fit.df_resid)}), p {fmt_p(f_p)}"),
-        KpiMetric(label="Cohen's f²", value=f"{f2_obs:.3f}", sub=f"RMSE = {math.sqrt(float(fit.mse_resid)):.3f}"),
-        KpiMetric(label="AIC / BIC", value=f"{fit.aic:.1f}", sub=f"BIC = {fit.bic:.1f} · N = {n_used}"),
+        KpiMetric(label="R² / Adj. R²", value=fmt_num(r2, 3), sub=f"Adjusted R² = {fmt_num(adj_r2, 3)}"),
+        KpiMetric(label="Omnibus F", value=fmt_num(f_stat, 2), sub=f"df=({int(fit.df_model)}, {int(fit.df_resid)}), p {fmt_p(f_p)}"),
+        KpiMetric(label="Cohen's f²", value=fmt_num(f2_obs, 3), sub=f"RMSE = {fmt_num(math.sqrt(max(float(fit.mse_resid), 0.0)), 3)}"),
+        KpiMetric(label="AIC / BIC", value=fmt_num(float(fit.aic), 1), sub=f"BIC = {fmt_num(float(fit.bic), 1)} · N = {n_used}"),
     ]
     narrative = (
         f"An ordinary least squares regression predicted {req.outcome} from {', '.join(req.predictors)} (N = {n_used}). "
@@ -351,45 +353,149 @@ def run_anova_ancova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         )
     ]
 
-    # Group means, post-hoc comparisons, and plot panels across ALL selected grouping factors
+    # Group means / Covariate-adjusted EMMs, post-hoc comparisons, and plot panels across ALL selected grouping factors
     factor_panels: list[dict[str, Any]] = []
-    for fac in factors:
-        fac_groups: list[dict[str, Any]] = []
-        for name, g in sub.groupby(fac, observed=False):
-            arr = g[req.outcome].to_numpy(dtype=float)
-            m = float(np.mean(arr))
-            sd = float(np.std(arr, ddof=1)) if len(arr) > 1 else 0.0
-            ci_h = float(stats.t.ppf(0.975, len(arr) - 1) * sd / math.sqrt(len(arr))) if len(arr) > 1 else 0.0
-            fac_groups.append(
-                {
-                    "label": str(name),
-                    "mean": round(m, 4),
-                    "ci_low": round(m - ci_h, 4),
-                    "ci_high": round(m + ci_h, 4),
-                    "n": len(arr),
-                }
-            )
-        factor_panels.append({"variable": f"{req.outcome} by {fac}", "groups": fac_groups})
+    if covariates:
+        # Compute exact covariate-adjusted Estimated Marginal Means (EMMs) evaluated at grand means of covariates
+        # and equal weights across all other factor levels (matching SPSS UNIANOVA / R emmeans).
+        import patsy
 
-        if req.posthoc != "none" and len(fac_groups) >= 2:
-            if req.posthoc == "tukey":
-                tk = pairwise_tukeyhsd(endog=sub[req.outcome].to_numpy(dtype=float), groups=sub[fac].astype(str), alpha=req.alpha)
-                tk_rows = [
-                    [f"{r[0]} − {r[1]}", fmt_num(float(r[2]), 3), fmt_p(float(r[3])), f"[{float(r[4]):.3f}, {float(r[5]):.3f}]", "Yes" if bool(r[6]) else "No"]
-                    for r in tk._results_table.data[1:]
+        design_info = patsy.dmatrix(f"1 + {rhs}", data=sub, return_type="dataframe").design_info
+        cov_means = {c: float(sub[c].mean()) for c in covariates}
+        cov_b = fit.cov_params().to_numpy(dtype=float)
+        beta = fit.params.to_numpy(dtype=float)
+        t_crit = float(stats.t.ppf(1.0 - req.alpha / 2.0, max(df_resid, 1.0)))
+        factor_levels = {f: sorted(sub[f].unique().tolist(), key=lambda x: str(x)) for f in factors}
+
+        for fac in factors:
+            other_factors = [f for f in factors if f != fac]
+            other_combos = (
+                list(itertools.product(*[factor_levels[of] for of in other_factors]))
+                if other_factors
+                else [()]
+            )
+            emm_rows: list[list[Any]] = []
+            fac_groups: list[dict[str, Any]] = []
+            emm_vecs: list[tuple[str, np.ndarray, float]] = []
+
+            for lv in factor_levels[fac]:
+                grid_rows = []
+                for combo in other_combos:
+                    row_d: dict[str, Any] = {fac: lv, **cov_means}
+                    for of, ov in zip(other_factors, combo):
+                        row_d[of] = ov
+                    grid_rows.append(row_d)
+                grid_df = pd.DataFrame(grid_rows)
+                X_grid = np.asarray(patsy.build_design_matrices([design_info], grid_df)[0], dtype=float)
+                c_vec = np.mean(X_grid, axis=0)
+                est = float(c_vec @ beta)
+                se = float(math.sqrt(max(float(c_vec @ cov_b @ c_vec), 0.0)))
+                lo, hi = est - t_crit * se, est + t_crit * se
+                n_lv = int((sub[fac] == lv).sum())
+                disp_lbl = format_level_label(fac, lv, ds.value_labels)
+                emm_rows.append([disp_lbl, n_lv, fmt_num(est, 3), fmt_num(se, 3), fmt_ci(lo, hi, 3)])
+                fac_groups.append(
+                    {
+                        "label": disp_lbl,
+                        "mean": round(est, 4),
+                        "ci_low": round(lo, 4),
+                        "ci_high": round(hi, 4),
+                        "n": n_lv,
+                    }
+                )
+                emm_vecs.append((disp_lbl, c_vec, est))
+
+            cov_at_str = ", ".join(f"{c} = {cov_means[c]:.2f}" for c in covariates)
+            tables.append(
+                ResultTable(
+                    title=f"Estimated Marginal Means (EMMs) for {fac} (Covariate-Adjusted)",
+                    columns=[fac, "n", "Adj. Mean", "SE", "95% CI"],
+                    rows=emm_rows,
+                    align=["left", "right", "right", "right", "right"],
+                    note=f"Covariates evaluated at grand means: {cov_at_str}.",
+                )
+            )
+            factor_panels.append({"variable": f"{req.outcome} EMM by {fac}", "groups": fac_groups})
+
+            if req.posthoc != "none" and len(emm_vecs) >= 2:
+                # Exact pairwise EMM linear contrasts with Holm adjustment
+                pair_info: list[tuple[str, float, float, float, float]] = []
+                raw_ps: list[float] = []
+                for (l1, c1, m1), (l2, c2, m2) in itertools.combinations(emm_vecs, 2):
+                    cdiff = c1 - c2
+                    diff = m1 - m2
+                    se_d = float(math.sqrt(max(float(cdiff @ cov_b @ cdiff), 0.0)))
+                    t_d = diff / se_d if se_d > 0 else 0.0
+                    p_d = float(2.0 * stats.t.sf(abs(t_d), max(df_resid, 1.0)))
+                    pair_info.append((f"{l1} − {l2}", diff, se_d, t_d, p_d))
+                    raw_ps.append(p_d)
+                adj_ps = holm_adjust(raw_ps)
+                ph_rows = [
+                    [
+                        lbl,
+                        fmt_num(diff, 3),
+                        fmt_num(se_d, 3),
+                        fmt_num(t_d, 3),
+                        fmt_p(pr),
+                        fmt_p(pa),
+                        fmt_ci(diff - t_crit * se_d, diff + t_crit * se_d, 3),
+                    ]
+                    for (lbl, diff, se_d, t_d, pr), pa in zip(pair_info, adj_ps)
                 ]
                 tables.append(
                     ResultTable(
-                        title=f"Tukey HSD Post-Hoc Comparisons ({fac})",
-                        columns=["Contrast", "Mean Diff", "p (adj)", "95% CI", "Reject H₀"],
-                        rows=tk_rows,
-                        align=["left", "right", "right", "right", "right"],
+                        title=f"Pairwise EMM Contrasts ({fac}, Covariate-Adjusted, Holm)",
+                        columns=["Contrast", "Adj. Diff", "SE", "t", "p (raw)", "p (Holm)", "95% CI (unadj.)"],
+                        rows=ph_rows,
+                        align=["left"] + ["right"] * 6,
+                        note=f"Adjusted pairwise comparisons from the ANCOVA linear model (df = {int(df_resid)}); covariates held at grand means ({cov_at_str}).",
                     )
                 )
-            elif req.posthoc == "games_howell":
-                tables.append(_games_howell(sub, req.outcome, fac, alpha=req.alpha))
-            elif req.posthoc == "holm":
-                tables.append(_holm_pairwise(sub, req.outcome, fac))
+    else:
+        for fac in factors:
+            fac_groups = []
+            for name, g in sub.groupby(fac, observed=False):
+                arr = g[req.outcome].to_numpy(dtype=float)
+                m = float(np.mean(arr))
+                sd = float(np.std(arr, ddof=1)) if len(arr) > 1 else 0.0
+                ci_h = float(stats.t.ppf(0.975, len(arr) - 1) * sd / math.sqrt(len(arr))) if len(arr) > 1 else 0.0
+                disp_lbl = format_level_label(fac, name, ds.value_labels)
+                fac_groups.append(
+                    {
+                        "label": disp_lbl,
+                        "mean": round(m, 4),
+                        "ci_low": round(m - ci_h, 4),
+                        "ci_high": round(m + ci_h, 4),
+                        "n": len(arr),
+                    }
+                )
+            factor_panels.append({"variable": f"{req.outcome} by {fac}", "groups": fac_groups})
+
+            if req.posthoc != "none" and len(fac_groups) >= 2:
+                if req.posthoc == "tukey":
+                    tk = pairwise_tukeyhsd(endog=sub[req.outcome].to_numpy(dtype=float), groups=sub[fac].astype(str), alpha=req.alpha)
+                    tk_rows = [
+                        [
+                            f"{format_level_label(fac, r[0], ds.value_labels)} − {format_level_label(fac, r[1], ds.value_labels)}",
+                            fmt_num(float(r[2]), 3),
+                            fmt_p(float(r[3])),
+                            fmt_ci(float(r[4]), float(r[5]), 3),
+                            "Yes" if bool(r[6]) else "No",
+                        ]
+                        for r in tk._results_table.data[1:]
+                    ]
+                    tables.append(
+                        ResultTable(
+                            title=f"Tukey HSD Post-Hoc Comparisons ({fac})",
+                            columns=["Contrast", "Mean Diff", "p (adj)", "95% CI", "Reject H₀"],
+                            rows=tk_rows,
+                            align=["left", "right", "right", "right", "right"],
+                        )
+                    )
+                elif req.posthoc == "games_howell":
+                    tables.append(_games_howell(sub, req.outcome, fac, alpha=req.alpha))
+                elif req.posthoc == "holm":
+                    tables.append(_holm_pairwise(sub, req.outcome, fac))
 
     # Levene's homogeneity test across full factorial cells (matching SPSS GLM)
     cell_arrays = [g[req.outcome].to_numpy(dtype=float) for _, g in sub.groupby(factors if len(factors) > 1 else factors[0], observed=False)]
@@ -499,18 +605,22 @@ def run_manova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
 
     # Univariate follow-up summaries for each outcome
     uni_rows: list[list[Any]] = []
+    uni_bars: list[dict[str, Any]] = []
     for y in outcomes:
         u_fit = smf.ols(f"{q(y)} ~ {rhs}", data=sub).fit()
+        r2_u = float(u_fit.rsquared)
         uni_rows.append(
             [
                 y,
-                fmt_num(float(u_fit.rsquared), 3),
+                fmt_num(r2_u, 3),
                 fmt_num(float(u_fit.rsquared_adj), 3),
                 fmt_num(float(u_fit.fvalue), 2),
                 f"({int(u_fit.df_model)}, {int(u_fit.df_resid)})",
                 fmt_p(float(u_fit.f_pvalue)),
             ]
         )
+        if math.isfinite(r2_u):
+            uni_bars.append({"label": y, "value": round(r2_u, 4)})
 
     tables = [
         ResultTable(
@@ -528,7 +638,7 @@ def run_manova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         ),
     ]
     kpis = [
-        KpiMetric(label=f"Pillai's Trace ({pillai_term})", value=f"{pillai_headline:.3f}", sub=f"F = {pillai_f:.2f}"),
+        KpiMetric(label=f"Pillai's Trace ({pillai_term})", value=fmt_num(pillai_headline, 3), sub=f"F = {fmt_num(pillai_f, 2)}"),
         KpiMetric(label="Multivariate p", value=fmt_p(pillai_p), sub="Pillai's trace criterion"),
         KpiMetric(label="Outcomes (p)", value=str(len(outcomes)), sub=", ".join(outcomes[:3])),
         KpiMetric(label="Complete Cases", value=str(n_used), sub=f"{len(ds.df) - n_used} dropped"),
@@ -536,7 +646,7 @@ def run_manova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     narrative = (
         f"A multivariate analysis of variance (MANOVA) examined the joint effect of {', '.join(predictors)} on "
         f"{', '.join(outcomes)} (N = {n_used}). Using Pillai's trace, the multivariate effect of {pillai_term} was "
-        f"V = {pillai_headline:.3f}, F = {pillai_f:.2f}, p {('= ' + fmt_p(pillai_p)) if pillai_p >= 0.001 else fmt_p(pillai_p)}."
+        f"V = {fmt_num(pillai_headline, 3)}, F = {fmt_num(pillai_f, 2)}, p {('= ' + fmt_p(pillai_p)) if math.isfinite(pillai_p) and pillai_p >= 0.001 else fmt_p(pillai_p)}."
     )
     return AnalysisResult(
         analysis_type="manova",
@@ -548,6 +658,15 @@ def run_manova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         kpis=kpis,
         tables=tables,
         narrative=narrative,
+        plot_data={
+            "type": "bar",
+            "title": f"MANOVA Univariate Variance Explained (R²) — {', '.join(predictors)}",
+            "y_label": "Univariate R²",
+            "bars": uni_bars,
+            "y_lim": [0.0, 1.0],
+        }
+        if uni_bars
+        else None,
     )
 
 
@@ -587,7 +706,7 @@ def run_mixed_lm(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         z_v = float(fit.tvalues[name])
         p_v = float(fit.pvalues[name])
         lo, hi = float(conf.loc[name, 0]), float(conf.loc[name, 1])
-        fe_rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v), f"[{lo:.3f}, {hi:.3f}]"])
+        fe_rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v), fmt_ci(lo, hi)])
         terms_clean.append(lbl)
         ests.append(est)
         lows.append(lo)
@@ -691,7 +810,7 @@ def run_robust_lm(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         p_v = float(fit.pvalues.iloc[idx])
         lo, hi = float(conf.iloc[idx, 0]), float(conf.iloc[idx, 1])
         ols_b = float(ols_ref.params.iloc[idx])
-        rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v), f"[{lo:.3f}, {hi:.3f}]", fmt_num(ols_b)])
+        rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v), fmt_ci(lo, hi), fmt_num(ols_b)])
         terms_clean.append(lbl)
         ests.append(est)
         lows.append(lo)
@@ -768,7 +887,7 @@ def run_quantile_reg(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
                 t_v = float(fit.tvalues.iloc[idx])
                 p_v = float(fit.pvalues.iloc[idx])
                 lo, hi = float(conf.iloc[idx, 0]), float(conf.iloc[idx, 1])
-                rows.append([f"τ = {tau:.2f}", lbl, fmt_num(est), fmt_num(se), fmt_num(t_v), fmt_p(p_v), f"[{lo:.3f}, {hi:.3f}]", fmt_num(float(fit.prsquared), 3)])
+                rows.append([f"τ = {tau:.2f}", lbl, fmt_num(est), fmt_num(se), fmt_num(t_v), fmt_p(p_v), fmt_ci(lo, hi), fmt_num(float(fit.prsquared), 3)])
                 if abs(tau - primary_tau) < 1e-6:
                     med_terms.append(lbl)
                     med_ests.append(est)
@@ -847,7 +966,7 @@ def run_wls(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         t_v = float(fit.tvalues.iloc[idx])
         p_v = float(fit.pvalues.iloc[idx])
         lo, hi = float(conf.iloc[idx, 0]), float(conf.iloc[idx, 1])
-        rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(t_v), fmt_p(p_v), f"[{lo:.3f}, {hi:.3f}]"])
+        rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(t_v), fmt_p(p_v), fmt_ci(lo, hi)])
         terms_clean.append(lbl)
         ests.append(est)
         lows.append(lo)
@@ -884,4 +1003,361 @@ def run_wls(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         tables=tables,
         narrative=narrative,
         plot_data=_coef_plot_data(f"WLS Coefficient Estimates: {req.outcome}", terms_clean, ests, lows, highs),
+    )
+
+
+def _orthonormal_helmert(m: int) -> np.ndarray:
+    """Return an (m-1) x m orthonormal contrast matrix orthogonal to the ones vector."""
+    mat = np.zeros((m - 1, m), dtype=float)
+    for j in range(m - 1):
+        mat[j, : j + 1] = 1.0
+        mat[j, j + 1] = -(j + 1.0)
+        mat[j] /= math.sqrt((j + 1.0) * (j + 2.0))
+    return mat
+
+
+def run_rm_anova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
+    """One-way Within-Subjects or Mixed (Between × Within) Repeated-Measures ANOVA."""
+    if not req.outcome or not req.cluster_var or not req.time_var:
+        raise ValueError(
+            "Repeated-Measures ANOVA requires 'outcome', 'cluster_var' (Subject ID), and 'time_var' (Within-Subject Factor)."
+        )
+    between_var = req.between_var or None
+    if between_var in (req.outcome, req.cluster_var, req.time_var):
+        between_var = None
+
+    cols = list(dict.fromkeys([req.outcome, req.cluster_var, req.time_var] + ([between_var] if between_var else [])))
+    require_columns(ds.df, cols)
+
+    sub = ds.df[cols].copy()
+    sub[req.outcome] = coerce_numeric(sub[req.outcome], req.outcome)
+    sub = sub.dropna()
+    if len(sub) < 4:
+        raise ValueError("Insufficient complete observations for Repeated-Measures ANOVA.")
+
+    # Pivot to complete-case Subject x Within-Factor matrix (aggregating duplicate subject-wave cells by mean)
+    piv = sub.pivot_table(index=req.cluster_var, columns=req.time_var, values=req.outcome, aggfunc="mean")
+    complete_piv = piv.dropna(axis=0, how="any")
+    n_subj, m = complete_piv.shape
+    if m < 2:
+        raise ValueError(f"Within-subject factor '{req.time_var}' must have at least 2 levels (found {m}).")
+    if n_subj < 3:
+        raise ValueError(f"Repeated-Measures ANOVA requires at least 3 complete subjects across all {m} waves (found {n_subj}).")
+
+    wave_raw = list(complete_piv.columns)
+    wave_labels = [format_level_label(req.time_var, w, ds.value_labels) for w in wave_raw]
+    Y = complete_piv.to_numpy(dtype=float)
+
+    # Align optional between-subjects grouping factor to complete subjects
+    groups_series: pd.Series | None = None
+    g_levels: list[Any] = []
+    if between_var:
+        subj_grp = sub.groupby(req.cluster_var)[between_var].first()
+        groups_series = subj_grp.reindex(complete_piv.index)
+        g_levels = sorted(groups_series.dropna().unique().tolist(), key=lambda x: str(x))
+        if len(g_levels) < 2:
+            raise ValueError(f"Between-subjects factor '{between_var}' must have at least 2 levels.")
+        if n_subj <= len(g_levels):
+            raise ValueError("Number of complete subjects must exceed the number of between-subjects groups.")
+
+    g = len(g_levels) if between_var else 1
+    df_subj_err = n_subj - g
+
+    # Compute pooled within-group covariance matrix S (m x m) & average inter-wave correlation
+    if between_var and groups_series is not None:
+        residuals = np.zeros_like(Y)
+        for lv in g_levels:
+            mask = (groups_series == lv).to_numpy()
+            residuals[mask] = Y[mask] - np.mean(Y[mask], axis=0, keepdims=True)
+        S = (residuals.T @ residuals) / max(df_subj_err, 1)
+    else:
+        centered = Y - np.mean(Y, axis=0, keepdims=True)
+        S = (centered.T @ centered) / max(df_subj_err, 1)
+
+    # Sphericity diagnostics: Greenhouse-Geisser, Huynh-Feldt, and Mauchly's W
+    helmert_mat = _orthonormal_helmert(m)
+    A = helmert_mat @ S @ helmert_mat.T
+    tr_A = float(np.trace(A))
+    tr_A2 = float(np.trace(A @ A))
+    min_eps = 1.0 / (m - 1)
+    if tr_A2 > 0:
+        eps_gg = float(np.clip((tr_A**2) / ((m - 1) * tr_A2), min_eps, 1.0))
+    else:
+        eps_gg = 1.0
+    hf_denom = (m - 1) * (df_subj_err - (m - 1) * eps_gg)
+    if hf_denom > 0:
+        eps_hf = float(np.clip((n_subj * (m - 1) * eps_gg - 2.0) / hf_denom, eps_gg, 1.0))
+    else:
+        eps_hf = 1.0
+
+    mauchly_w = float("nan")
+    mauchly_p: float | None = None
+    if m >= 3 and tr_A > 0:
+        det_A = float(np.linalg.det(A))
+        denom_w = (tr_A / (m - 1)) ** (m - 1)
+        if det_A > 0 and denom_w > 0:
+            mauchly_w = float(np.clip(det_A / denom_w, 1e-12, 1.0))
+            p_dim = m - 1
+            f_c = (2.0 * p_dim**2 + p_dim + 2.0) / (6.0 * p_dim * max(df_subj_err, 1))
+            chi2_m = -(df_subj_err) * (1.0 - f_c) * math.log(mauchly_w)
+            df_m = int(p_dim * (p_dim + 1) // 2 - 1)
+            if df_m >= 1 and math.isfinite(chi2_m) and chi2_m >= 0:
+                mauchly_p = float(stats.chi2.sf(chi2_m, df_m))
+
+    # Average pairwise correlation among repeated measures (for Design bridge)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        corr_mat = np.corrcoef(Y, rowvar=False)
+    off_diag = corr_mat[np.triu_indices(m, k=1)]
+    finite_off = off_diag[np.isfinite(off_diag)]
+    mean_corr = float(np.clip(np.mean(finite_off), 0.0, 0.95)) if len(finite_off) else 0.5
+
+    # Exact Type III Sums of Squares via orthonormal within-subject contrasts Z = Y @ helmert_mat.T
+    Z = Y @ helmert_mat.T  # shape (n_subj, m - 1)
+    aov_rows: list[list[Any]] = []
+
+    ss_within = 0.0
+    ss_inter = 0.0
+    ss_err_within = 0.0
+
+    if between_var and groups_series is not None:
+        # Between-subjects effect on subject totals / means (scaled by m)
+        subj_means = np.mean(Y, axis=1)
+        b_df = pd.DataFrame({"y_mean": subj_means, "grp": groups_series.astype(str).to_numpy()})
+        b_fit = smf.ols("y_mean ~ C(grp, Sum)", data=b_df).fit()
+        b_aov = anova_lm(b_fit, typ=3)
+        ss_between = float(b_aov.loc["C(grp, Sum)", "sum_sq"]) * m
+        ss_err_between = float(b_aov.loc["Residual", "sum_sq"]) * m
+        df_b = g - 1
+        ms_b = ss_between / df_b
+        ms_eb = ss_err_between / df_subj_err
+        f_b = ms_b / ms_eb if ms_eb > 0 else float("nan")
+        p_b = float(stats.f.sf(f_b, df_b, df_subj_err)) if math.isfinite(f_b) else float("nan")
+        eta_b = ss_between / (ss_between + ss_err_between) if (ss_between + ss_err_between) > 0 else 0.0
+
+        aov_rows.append(
+            [f"Between: {between_var}", fmt_num(ss_between, 2), df_b, fmt_num(ms_b, 2), fmt_num(f_b, 3), fmt_p(p_b), "—", "—", fmt_num(eta_b, 3)]
+        )
+        aov_rows.append(
+            [f"Error ({req.cluster_var})", fmt_num(ss_err_between, 2), df_subj_err, fmt_num(ms_eb, 2), "—", "—", "—", "—", "—"]
+        )
+
+        # Within-subjects & interaction across orthonormal contrast columns
+        for k in range(m - 1):
+            z_df = pd.DataFrame({"z": Z[:, k], "grp": groups_series.astype(str).to_numpy()})
+            z_fit = smf.ols("z ~ C(grp, Sum)", data=z_df).fit()
+            z_aov = anova_lm(z_fit, typ=3)
+            ss_within += float(z_aov.loc["Intercept", "sum_sq"])
+            ss_inter += float(z_aov.loc["C(grp, Sum)", "sum_sq"])
+            ss_err_within += float(z_aov.loc["Residual", "sum_sq"])
+    else:
+        for k in range(m - 1):
+            z_col = Z[:, k]
+            z_mean = float(np.mean(z_col))
+            ss_within += n_subj * (z_mean**2)
+            ss_err_within += float(np.sum((z_col - z_mean) ** 2))
+
+    df_w = m - 1
+    df_ew = df_subj_err * (m - 1)
+    ms_w = ss_within / df_w
+    ms_ew = ss_err_within / df_ew if df_ew > 0 else float("nan")
+    f_w = ms_w / ms_ew if (math.isfinite(ms_ew) and ms_ew > 0) else float("nan")
+    p_w = float(stats.f.sf(f_w, df_w, df_ew)) if math.isfinite(f_w) else float("nan")
+    p_w_gg = float(stats.f.sf(f_w, df_w * eps_gg, df_ew * eps_gg)) if math.isfinite(f_w) else float("nan")
+    p_w_hf = float(stats.f.sf(f_w, df_w * eps_hf, df_ew * eps_hf)) if math.isfinite(f_w) else float("nan")
+    eta_w = ss_within / (ss_within + ss_err_within) if (ss_within + ss_err_within) > 0 else 0.0
+
+    aov_rows.append(
+        [
+            f"Within: {req.time_var}",
+            fmt_num(ss_within, 2),
+            df_w,
+            fmt_num(ms_w, 2),
+            fmt_num(f_w, 3),
+            fmt_p(p_w),
+            fmt_p(p_w_gg),
+            fmt_p(p_w_hf),
+            fmt_num(eta_w, 3),
+        ]
+    )
+
+    if between_var:
+        df_int = (g - 1) * (m - 1)
+        ms_int = ss_inter / df_int
+        f_int = ms_int / ms_ew if (math.isfinite(ms_ew) and ms_ew > 0) else float("nan")
+        p_int = float(stats.f.sf(f_int, df_int, df_ew)) if math.isfinite(f_int) else float("nan")
+        p_int_gg = float(stats.f.sf(f_int, df_int * eps_gg, df_ew * eps_gg)) if math.isfinite(f_int) else float("nan")
+        p_int_hf = float(stats.f.sf(f_int, df_int * eps_hf, df_ew * eps_hf)) if math.isfinite(f_int) else float("nan")
+        eta_int = ss_inter / (ss_inter + ss_err_within) if (ss_inter + ss_err_within) > 0 else 0.0
+        aov_rows.append(
+            [
+                f"Interaction: {between_var} × {req.time_var}",
+                fmt_num(ss_inter, 2),
+                df_int,
+                fmt_num(ms_int, 2),
+                fmt_num(f_int, 3),
+                fmt_p(p_int),
+                fmt_p(p_int_gg),
+                fmt_p(p_int_hf),
+                fmt_num(eta_int, 3),
+            ]
+        )
+
+    aov_rows.append(
+        [f"Error ({req.time_var})", fmt_num(ss_err_within, 2), df_ew, fmt_num(ms_ew, 2), "—", "—", "—", "—", "—"]
+    )
+
+    # Pairwise within-subject paired t-tests (Holm-adjusted)
+    pair_info: list[tuple[str, float, float, float, float]] = []
+    raw_ps: list[float] = []
+    for i, j in itertools.combinations(range(m), 2):
+        diff_arr = Y[:, i] - Y[:, j]
+        res_pt = stats.ttest_rel(Y[:, i], Y[:, j])
+        pair_info.append(
+            (
+                f"{wave_labels[i]} − {wave_labels[j]}",
+                float(np.mean(diff_arr)),
+                float(np.std(diff_arr, ddof=1) / math.sqrt(n_subj)),
+                float(res_pt.statistic),
+                float(res_pt.pvalue),
+            )
+        )
+        raw_ps.append(float(res_pt.pvalue))
+    adj_ps = holm_adjust(raw_ps)
+    ph_rows = [
+        [lbl, fmt_num(md, 3), fmt_num(se, 3), fmt_num(t_v, 3), fmt_p(pr), fmt_p(pa)]
+        for (lbl, md, se, t_v, pr), pa in zip(pair_info, adj_ps)
+    ]
+
+    # Wave descriptives & plot data
+    wave_groups: list[dict[str, Any]] = []
+    for j, w_lbl in enumerate(wave_labels):
+        arr = Y[:, j]
+        mean_j = float(np.mean(arr))
+        sd_j = float(np.std(arr, ddof=1))
+        ci_h = float(stats.t.ppf(0.975, n_subj - 1) * sd_j / math.sqrt(n_subj))
+        wave_groups.append(
+            {
+                "label": w_lbl,
+                "mean": round(mean_j, 4),
+                "ci_low": round(mean_j - ci_h, 4),
+                "ci_high": round(mean_j + ci_h, 4),
+                "n": n_subj,
+            }
+        )
+
+    plot_data: dict[str, Any]
+    if between_var and groups_series is not None:
+        panels: list[dict[str, Any]] = []
+        for lv in g_levels:
+            mask = (groups_series == lv).to_numpy()
+            lv_y = Y[mask]
+            lv_lbl = format_level_label(between_var, lv, ds.value_labels)
+            lv_groups = []
+            for j, w_lbl in enumerate(wave_labels):
+                arr = lv_y[:, j]
+                m_v = float(np.mean(arr))
+                sd_v = float(np.std(arr, ddof=1)) if len(arr) > 1 else 0.0
+                ci_h = float(stats.t.ppf(0.975, len(arr) - 1) * sd_v / math.sqrt(len(arr))) if len(arr) > 1 else 0.0
+                lv_groups.append(
+                    {"label": w_lbl, "mean": round(m_v, 4), "ci_low": round(m_v - ci_h, 4), "ci_high": round(m_v + ci_h, 4), "n": int(len(arr))}
+                )
+            panels.append({"variable": f"{between_var}: {lv_lbl}", "groups": lv_groups})
+        plot_data = {
+            "type": "group_means_multi",
+            "title": f"Repeated-Measures Profile: {req.outcome} across {req.time_var} by {between_var}",
+            "panels": panels[:8],
+        }
+    else:
+        plot_data = {
+            "type": "group_means",
+            "title": f"Repeated-Measures Means (95% CI): {req.outcome} across {req.time_var}",
+            "y_label": req.outcome,
+            "groups": wave_groups,
+        }
+
+    assumptions: list[AssumptionCheck] = []
+    if m >= 3 and math.isfinite(mauchly_w):
+        sph_ok = mauchly_p is None or mauchly_p >= 0.05
+        assumptions.append(
+            AssumptionCheck(
+                name="Sphericity (Mauchly's W)",
+                statistic=f"W = {mauchly_w:.4f} (ε_GG = {eps_gg:.3f}, ε_HF = {eps_hf:.3f})",
+                p_value=mauchly_p,
+                status="ok" if sph_ok else "warning",
+                detail=(
+                    "Sphericity assumption appears tenable."
+                    if sph_ok
+                    else "Sphericity violated (p < .05); report Greenhouse–Geisser (p_GG) or Huynh–Feldt (p_HF) corrected p-values."
+                ),
+            )
+        )
+    else:
+        assumptions.append(
+            AssumptionCheck(
+                name="Sphericity",
+                statistic="ε = 1.000 (2 levels)",
+                status="ok",
+                detail="Sphericity is automatically satisfied when a within-subjects factor has 2 levels.",
+            )
+        )
+
+    cohens_f = math.sqrt(eta_w / max(1.0 - eta_w, 1e-6))
+    tables = [
+        ResultTable(
+            title=f"{'Mixed ' if between_var else ''}Repeated-Measures ANOVA Summary ({req.outcome})",
+            columns=["Source", "SS", "df", "MS", "F", "p", "p (GG)", "p (HF)", "Partial η²"],
+            rows=aov_rows,
+            align=["left"] + ["right"] * 8,
+            note=f"Complete subjects N = {n_subj} across m = {m} waves of {req.time_var}. Greenhouse–Geisser ε = {eps_gg:.3f}, Huynh–Feldt ε = {eps_hf:.3f}.",
+        ),
+        ResultTable(
+            title=f"Pairwise Within-Subject Comparisons ({req.time_var}, Holm-Adjusted)",
+            columns=["Contrast", "Mean Diff", "SE", "t", "p (raw)", "p (Holm)"],
+            rows=ph_rows,
+            align=["left"] + ["right"] * 5,
+        ),
+    ]
+    kpis = [
+        KpiMetric(label=f"Within F ({req.time_var})", value=fmt_num(f_w, 2), sub=f"df = ({df_w}, {df_ew})"),
+        KpiMetric(label="p (GG-Corrected)", value=fmt_p(p_w_gg), sub=f"Uncorrected p {fmt_p(p_w)} · ε_GG = {eps_gg:.3f}"),
+        KpiMetric(label="Partial η² (Within)", value=fmt_num(eta_w, 3), sub=f"Cohen's f = {cohens_f:.3f}"),
+        KpiMetric(label="Complete Subjects", value=str(n_subj), sub=f"{m} waves · avg r = {mean_corr:.2f}"),
+    ]
+    design_desc = (
+        f"A mixed repeated-measures ANOVA ({between_var} × {req.time_var})"
+        if between_var
+        else f"A one-way repeated-measures ANOVA across {m} levels of {req.time_var}"
+    )
+    narrative = (
+        f"{design_desc} evaluated {req.outcome} across N = {n_subj} complete subjects. "
+        f"The within-subjects main effect of {req.time_var} was F({df_w}, {df_ew}) = {fmt_num(f_w, 2)}, "
+        f"p {('= ' + fmt_p(p_w)) if math.isfinite(p_w) and p_w >= 0.001 else fmt_p(p_w)} "
+        f"(Greenhouse–Geisser ε = {eps_gg:.3f}, corrected p {('= ' + fmt_p(p_w_gg)) if math.isfinite(p_w_gg) and p_w_gg >= 0.001 else fmt_p(p_w_gg)}), "
+        f"partial η² = {eta_w:.3f}."
+    )
+    bridge = DesignBridgeSpec(
+        test_family="anova_rm_within",
+        total_n=n_subj,
+        effect_size=round(min(max(cohens_f, 0.05), 3.0), 3),
+        effect_label=f"Observed f = {cohens_f:.3f} (η²_p = {eta_w:.3f})",
+        extra_params={
+            "num_groups": g,
+            "num_measurements": m,
+            "corr_among_measures": round(mean_corr, 2),
+            "nonsphericity_eps": round(eps_gg, 2),
+        },
+    )
+    return AnalysisResult(
+        analysis_type="rm_anova",
+        analysis_label="Mixed Repeated-Measures ANOVA" if between_var else "Repeated-Measures ANOVA (Within-Subjects)",
+        category="general_linear",
+        dataset_name=ds.name,
+        n_used=n_subj * m,
+        n_dropped=max(0, len(ds.df) - n_subj * m),
+        kpis=kpis,
+        tables=tables,
+        assumptions=assumptions,
+        narrative=narrative,
+        plot_data=plot_data,
+        design_bridge=bridge,
     )

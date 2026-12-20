@@ -34,6 +34,35 @@ def fmt_num(val: float | None, digits: int = 3) -> str:
     return f"{val:.{digits}f}"
 
 
+def fmt_ci(lo: float | None, hi: float | None, digits: int = 3) -> str:
+    return f"[{fmt_num(lo, digits)}, {fmt_num(hi, digits)}]"
+
+
+def format_level_label(col: str, raw_val: Any, value_labels: dict[str, dict[str, str]] | None = None) -> str:
+    """Resolve an SPSS/Stata value label for a raw level value when available."""
+    raw_str = str(raw_val)
+    if not value_labels:
+        return raw_str
+    mapping = value_labels.get(col)
+    if not mapping:
+        return raw_str
+    if raw_str in mapping:
+        return f"{mapping[raw_str]} ({raw_str})"
+    # Handle float-formatted integer keys like '1.0' vs '1'
+    try:
+        fval = float(raw_val)
+        if fval.is_integer():
+            int_key = str(int(fval))
+            if int_key in mapping:
+                return f"{mapping[int_key]} ({int_key})"
+            flt_key = f"{int(fval)}.0"
+            if flt_key in mapping:
+                return f"{mapping[flt_key]} ({int_key})"
+    except (TypeError, ValueError):
+        pass
+    return raw_str
+
+
 def require_columns(df: pd.DataFrame, cols: list[str]) -> None:
     missing = [c for c in cols if c not in df.columns]
     if missing:

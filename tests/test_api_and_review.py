@@ -87,7 +87,7 @@ def test_validation_errors():
     assert bad_pwr.status_code == 422
 
 
-def test_analyze_roadmap_endpoint():
+def test_analyze_status_endpoint():
     resp = client.get("/api/analyze/status")
     assert resp.status_code == 200
     assert resp.json()["status"] == "active"

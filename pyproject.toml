@@ -35,6 +35,20 @@ dar = "dar.main:cli"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.data-files]
+"share/dar/frontend" = ["frontend/index.html"]
+"share/dar/frontend/styles" = ["frontend/styles/main.css"]
+"share/dar/frontend/js" = ["frontend/js/api.js", "frontend/js/app.js", "frontend/js/chart.js"]
+"share/dar/frontend/js/views" = ["frontend/js/views/analyze.js", "frontend/js/views/power.js"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]

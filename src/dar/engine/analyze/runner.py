@@ -12,6 +12,7 @@ from dar.engine.analyze.glm_general import (
     run_mixed_lm,
     run_ols,
     run_quantile_reg,
+    run_rm_anova,
     run_robust_lm,
     run_wls,
 )
@@ -53,6 +54,7 @@ HANDLERS: dict[str, Handler] = {
     # M3 General Linear Models (Standard & Esoteric)
     "ols": run_ols,
     "anova": run_anova_ancova,
+    "rm_anova": run_rm_anova,
     "manova": run_manova,
     "mixed_lm": run_mixed_lm,
     "robust_lm": run_robust_lm,
@@ -80,7 +82,8 @@ ANALYSIS_CATALOG: list[dict[str, Any]] = [
     {"id": "reliability", "label": "Scale Reliability (Cronbach's α)", "group": "Standard & Non-Parametric"},
     # General Linear Models
     {"id": "ols", "label": "OLS Multiple Linear Regression", "group": "General Linear Models"},
-    {"id": "anova", "label": "One-Way / Factorial ANOVA & ANCOVA (Type I/II/III)", "group": "General Linear Models"},
+    {"id": "anova", "label": "One-Way / Factorial ANOVA & ANCOVA (Type I/II/III + EMMs)", "group": "General Linear Models"},
+    {"id": "rm_anova", "label": "Repeated-Measures / Mixed ANOVA (GG/HF Sphericity)", "group": "General Linear Models"},
     {"id": "manova", "label": "MANOVA / MANCOVA (Pillai, Wilks, Hotelling, Roy)", "group": "General Linear Models"},
     {"id": "mixed_lm", "label": "Linear Mixed-Effects Model (MixedLM + ICC)", "group": "General Linear Models"},
     {"id": "robust_lm", "label": "Robust Linear Regression (RLM: Huber / Tukey)", "group": "General Linear Models"},

@@ -165,7 +165,7 @@ class TestM3GeneralLinearModels:
             )
             assert r_aov.status_code == 200
             aov_body = r_aov.json()["result"]
-            assert len(aov_body["tables"]) == 3  # ANOVA + post-hoc for BOTH treatment and site
+            assert len(aov_body["tables"]) == 5  # ANCOVA + EMMs + Pairwise EMM contrasts for BOTH treatment and site
             assert aov_body["design_bridge"]["extra_params"]["num_groups"] == 6  # 3 treatment × 2 site cells
             assert aov_body["plot_data"]["type"] == "group_means_multi"
             assert len(aov_body["plot_data"]["panels"]) == 2

@@ -18,8 +18,10 @@ from dar.engine.analyze._helpers import (
     build_treatment_rhs,
     clean_term_name,
     coerce_numeric,
+    fmt_ci,
     fmt_num,
     fmt_p,
+    format_level_label,
     q,
     require_columns,
 )
@@ -86,11 +88,14 @@ def _safe_exp(val: float) -> float:
 def run_glm(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     if not req.outcome or not req.predictors:
         raise ValueError("Generalized Linear Model (GLM) requires 'outcome' and at least one predictor.")
-    cols = list(dict.fromkeys([req.outcome, *req.predictors]))
+    extra_cols = [req.offset_var] if req.offset_var else []
+    cols = list(dict.fromkeys([req.outcome, *req.predictors, *extra_cols]))
     require_columns(ds.df, cols)
 
     sub = ds.df[cols].copy()
     sub[req.outcome] = coerce_numeric(sub[req.outcome], req.outcome)
+    if req.offset_var:
+        sub[req.offset_var] = coerce_numeric(sub[req.offset_var], req.offset_var)
     sub = sub.dropna()
     n_used = len(sub)
     if n_used < len(req.predictors) + 3:
@@ -112,10 +117,11 @@ def run_glm(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     )
     rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions)
     formula = f"{q(req.outcome)} ~ {rhs}"
+    offset_arr = sub[req.offset_var].to_numpy(dtype=float) if req.offset_var else None
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        fit = smf.glm(formula, data=sub, family=fam_obj).fit()
+        fit = smf.glm(formula, data=sub, family=fam_obj, offset=offset_arr).fit()
 
     conf = fit.conf_int(alpha=req.alpha)
     ratio_col = "OR" if (req.glm_family == "binomial" and link_label == "logit") else (
@@ -137,9 +143,9 @@ def run_glm(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         if ratio_col:
             r_est = _safe_exp(est)
             r_lo, r_hi = _safe_exp(lo), _safe_exp(hi)
-            rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v), fmt_num(r_est), f"[{fmt_num(r_lo)}, {fmt_num(r_hi)}]"])
+            rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v), fmt_num(r_est), fmt_ci(r_lo, r_hi)])
         else:
-            rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v), f"[{lo:.3f}, {hi:.3f}]"])
+            rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v), fmt_ci(lo, hi)])
         terms_clean.append(lbl)
         ests.append(est)
         lows.append(lo)
@@ -153,16 +159,16 @@ def run_glm(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
 
     assumptions: list[AssumptionCheck] = []
     if req.glm_family in ("poisson", "binomial"):
-        status = "ok" if (0.5 <= dispersion <= 1.5) else "warning"
+        status = "ok" if (math.isfinite(dispersion) and 0.5 <= dispersion <= 1.5) else "warning"
         detail = (
             "Dispersion is close to 1.0 (equidispersion satisfied)."
             if status == "ok"
-            else f"Dispersion φ = {dispersion:.2f} departs from 1.0; for overdispersed counts consider Negative Binomial or Zero-Inflated models."
+            else f"Dispersion φ = {fmt_num(dispersion, 2)} departs from 1.0; for overdispersed counts consider Negative Binomial or Zero-Inflated models."
         )
         assumptions.append(
             AssumptionCheck(
                 name="Pearson Dispersion (χ² / df)",
-                statistic=f"φ = {dispersion:.3f}",
+                statistic=f"φ = {fmt_num(dispersion, 3)}",
                 status=status,
                 detail=detail,
             )
@@ -183,26 +189,28 @@ def run_glm(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         if ratio_col
         else ["Term", "B", "SE", "z", "p", "95% CI"]
     )
+    offset_note = f" Offset: {req.offset_var}." if req.offset_var else ""
     tables = [
         ResultTable(
             title=f"Generalized Linear Model — {fam_label} Family ({link_label} link)",
             columns=columns,
             rows=rows,
             align=["left"] + ["right"] * (len(columns) - 1),
-            note=f"Deviance = {dev:.2f} (df = {int(fit.df_resid)}), Pearson χ² = {fit.pearson_chi2:.2f}, Dispersion φ = {dispersion:.3f}, AIC = {fit.aic:.1f}.",
+            note=f"Deviance = {fmt_num(dev, 2)} (df = {int(fit.df_resid)}), Pearson χ² = {fmt_num(float(fit.pearson_chi2), 2)}, Dispersion φ = {fmt_num(dispersion, 3)}, AIC = {fmt_num(float(fit.aic), 1)}.{offset_note}",
         )
     ]
     kpis = [
         KpiMetric(label="Family / Link", value=fam_label, sub=f"{link_label} link"),
-        KpiMetric(label="Deviance Pseudo-R²", value=fmt_num(pseudo_r2, 3), sub=f"Deviance = {dev:.1f}"),
+        KpiMetric(label="Deviance Pseudo-R²", value=fmt_num(pseudo_r2, 3), sub=f"Deviance = {fmt_num(dev, 1)}"),
         KpiMetric(label="Dispersion (φ)", value=fmt_num(dispersion, 3), sub="Pearson χ² / df_resid"),
-        KpiMetric(label="AIC / Log-Lik", value=fmt_num(float(fit.aic), 1), sub=f"LL = {fit.llf:.1f} · N = {n_used}"),
+        KpiMetric(label="AIC / Log-Lik", value=fmt_num(float(fit.aic), 1), sub=f"LL = {fmt_num(float(fit.llf), 1)} · N = {n_used}"),
     ]
     narrative = (
         f"A generalized linear model ({fam_label} family, {link_label} link) predicted {req.outcome} from "
-        f"{', '.join(req.predictors)} (N = {n_used}). The model achieved deviance = {dev:.2f} "
-        f"(df = {int(fit.df_resid)}, deviance pseudo-R² = {fmt_num(pseudo_r2, 3)}, AIC = {fit.aic:.1f}, "
-        f"Pearson dispersion φ = {dispersion:.2f})."
+        f"{', '.join(req.predictors)}"
+        f"{(' with offset ' + req.offset_var) if req.offset_var else ''} (N = {n_used}). "
+        f"The model achieved deviance = {fmt_num(dev, 2)} (df = {int(fit.df_resid)}, deviance pseudo-R² = {fmt_num(pseudo_r2, 3)}, "
+        f"AIC = {fmt_num(float(fit.aic), 1)}, Pearson dispersion φ = {fmt_num(dispersion, 2)})."
     )
     return AnalysisResult(
         analysis_type="glm",
@@ -244,12 +252,7 @@ def run_ordinal_reg(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
 
     y_cat = pd.Categorical(sub[req.outcome], categories=levels, ordered=True)
     rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions)
-    exog_df = patsy.dmatrix(f"0 + {rhs}", data=sub, return_type="dataframe")
-    # Drop redundant intercept if Patsy included one
-    if "Intercept" in exog_df.columns:
-        exog_df = exog_df.drop(columns=["Intercept"])
-    # Ensure full column rank when categoricals are present without intercept
-    # Standard approach: build with intercept then drop Intercept column so treatment coding has k-1 dummies!
+    # Build with intercept then drop Intercept column so treatment coding retains full-rank k-1 dummies
     exog_full = patsy.dmatrix(f"1 + {rhs}", data=sub, return_type="dataframe")
     exog_df = exog_full.drop(columns=["Intercept"], errors="ignore")
 
@@ -276,9 +279,9 @@ def run_ordinal_reg(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
 
         if idx < n_pred:
             if is_logit:
-                slope_rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v), fmt_num(_safe_exp(est)), f"[{fmt_num(_safe_exp(lo))}, {fmt_num(_safe_exp(hi))}]"])
+                slope_rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v), fmt_num(_safe_exp(est)), fmt_ci(_safe_exp(lo), _safe_exp(hi))])
             else:
-                slope_rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v), f"[{lo:.3f}, {hi:.3f}]"])
+                slope_rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v), fmt_ci(lo, hi)])
             terms_clean.append(lbl)
             ests.append(est)
             lows.append(lo)
@@ -287,6 +290,7 @@ def run_ordinal_reg(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
             cut_rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v)])
 
     pr2 = float(fit.prsquared) if hasattr(fit, "prsquared") else float("nan")
+    labeled_levels = [format_level_label(req.outcome, lv, ds.value_labels) for lv in levels]
     slope_cols = ["Predictor", "B", "SE", "z", "p", "Proportional OR", "95% CI (OR)"] if is_logit else ["Predictor", "B", "SE", "z", "p", "95% CI"]
     tables = [
         ResultTable(
@@ -294,7 +298,7 @@ def run_ordinal_reg(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
             columns=slope_cols,
             rows=slope_rows,
             align=["left"] + ["right"] * (len(slope_cols) - 1),
-            note=f"Ordered outcome levels ({len(levels)}): {' < '.join(str(x) for x in levels)}. McFadden Pseudo-R² = {fmt_num(pr2, 3)}, AIC = {fit.aic:.1f}, BIC = {fit.bic:.1f}.",
+            note=f"Ordered outcome levels ({len(levels)}): {' < '.join(labeled_levels)}. McFadden Pseudo-R² = {fmt_num(pr2, 3)}, AIC = {fmt_num(float(fit.aic), 1)}, BIC = {fmt_num(float(fit.bic), 1)}.",
         ),
         ResultTable(
             title="Threshold Cutpoints",
@@ -306,14 +310,14 @@ def run_ordinal_reg(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     ]
     kpis = [
         KpiMetric(label="McFadden Pseudo-R²", value=fmt_num(pr2, 3), sub=f"{req.ordinal_link.title()} link"),
-        KpiMetric(label="Ordered Levels", value=str(len(levels)), sub=f"{levels[0]} → {levels[-1]}"),
-        KpiMetric(label="AIC / BIC", value=f"{fit.aic:.1f}", sub=f"BIC = {fit.bic:.1f}"),
-        KpiMetric(label="Log-Likelihood", value=f"{fit.llf:.1f}", sub=f"N = {n_used}"),
+        KpiMetric(label="Ordered Levels", value=str(len(levels)), sub=f"{labeled_levels[0]} → {labeled_levels[-1]}"),
+        KpiMetric(label="AIC / BIC", value=fmt_num(float(fit.aic), 1), sub=f"BIC = {fmt_num(float(fit.bic), 1)}"),
+        KpiMetric(label="Log-Likelihood", value=fmt_num(float(fit.llf), 1), sub=f"N = {n_used}"),
     ]
     narrative = (
         f"An ordinal {req.ordinal_link} regression modeled the {len(levels)}-level ordered outcome {req.outcome} "
         f"from {', '.join(req.predictors)} (N = {n_used}), achieving McFadden's pseudo-R² = {fmt_num(pr2, 3)} "
-        f"(Log-Likelihood = {fit.llf:.2f}, AIC = {fit.aic:.1f})."
+        f"(Log-Likelihood = {fmt_num(float(fit.llf), 2)}, AIC = {fmt_num(float(fit.aic), 1)})."
     )
     return AnalysisResult(
         analysis_type="ordinal_reg",
@@ -350,10 +354,12 @@ def run_multinomial_logit(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisRes
         mod = sm.MNLogit(y_cat.codes, exog_df)
         fit = mod.fit(method="bfgs", maxiter=300, disp=False)
 
-    ref_cat = categories[0]
+    ref_cat = format_level_label(req.outcome, categories[0], ds.value_labels)
     conf = fit.conf_int(alpha=req.alpha)
     rows: list[list[Any]] = []
-    for col_idx, cat_name in enumerate(categories[1:]):
+    plot_terms, plot_ests, plot_lows, plot_highs = [], [], [], []
+    for col_idx, raw_cat_name in enumerate(categories[1:]):
+        cat_name = format_level_label(req.outcome, raw_cat_name, ds.value_labels)
         for term_name in fit.params.index:
             lbl = clean_term_name(str(term_name))
             est = float(fit.params.loc[term_name, col_idx])
@@ -375,9 +381,14 @@ def run_multinomial_logit(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisRes
                     fmt_num(z_v),
                     fmt_p(p_v),
                     fmt_num(_safe_exp(est)),
-                    f"[{fmt_num(_safe_exp(lo))}, {fmt_num(_safe_exp(hi))}]",
+                    fmt_ci(_safe_exp(lo), _safe_exp(hi)),
                 ]
             )
+            if lbl.lower() != "intercept":
+                plot_terms.append(f"[{cat_name}] {lbl}")
+                plot_ests.append(est)
+                plot_lows.append(lo)
+                plot_highs.append(hi)
 
     tables = [
         ResultTable(
@@ -385,21 +396,21 @@ def run_multinomial_logit(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisRes
             columns=["Outcome Contrast", "Term", "B", "SE", "z", "p", "RRR (exp B)", "95% CI (RRR)"],
             rows=rows,
             align=["left", "left"] + ["right"] * 6,
-            note=f"McFadden Pseudo-R² = {fit.prsquared:.3f}, LLR χ²({int(fit.df_model)}) = {fit.llr:.2f}, p {fmt_p(float(fit.llr_pvalue))}, AIC = {fit.aic:.1f}.",
+            note=f"McFadden Pseudo-R² = {fmt_num(float(fit.prsquared), 3)}, LLR χ²({int(fit.df_model)}) = {fmt_num(float(fit.llr), 2)}, p {fmt_p(float(fit.llr_pvalue))}, AIC = {fmt_num(float(fit.aic), 1)}.",
         )
     ]
     kpis = [
-        KpiMetric(label="McFadden Pseudo-R²", value=f"{fit.prsquared:.3f}", sub=f"Ref class: {ref_cat}"),
-        KpiMetric(label="Likelihood Ratio χ²", value=f"{fit.llr:.2f}", sub=f"df = {int(fit.df_model)}, p {fmt_p(float(fit.llr_pvalue))}"),
+        KpiMetric(label="McFadden Pseudo-R²", value=fmt_num(float(fit.prsquared), 3), sub=f"Ref class: {ref_cat}"),
+        KpiMetric(label="Likelihood Ratio χ²", value=fmt_num(float(fit.llr), 2), sub=f"df = {int(fit.df_model)}, p {fmt_p(float(fit.llr_pvalue))}"),
         KpiMetric(label="Outcome Classes", value=str(len(categories)), sub=", ".join(categories[:4])),
-        KpiMetric(label="AIC / BIC", value=f"{fit.aic:.1f}", sub=f"BIC = {fit.bic:.1f} · N = {n_used}"),
+        KpiMetric(label="AIC / BIC", value=fmt_num(float(fit.aic), 1), sub=f"BIC = {fmt_num(float(fit.bic), 1)} · N = {n_used}"),
     ]
     narrative = (
         f"A multinomial logistic regression predicted {req.outcome} ({len(categories)} categories; reference = '{ref_cat}') "
         f"from {', '.join(req.predictors)} (N = {n_used}). The overall model was "
         f"{'statistically significant' if float(fit.llr_pvalue) < req.alpha else 'not statistically significant'}, "
-        f"χ²({int(fit.df_model)}) = {fit.llr:.2f}, p {('= ' + fmt_p(float(fit.llr_pvalue))) if float(fit.llr_pvalue) >= 0.001 else fmt_p(float(fit.llr_pvalue))}, "
-        f"McFadden's pseudo-R² = {fit.prsquared:.3f}."
+        f"χ²({int(fit.df_model)}) = {fmt_num(float(fit.llr), 2)}, p {('= ' + fmt_p(float(fit.llr_pvalue))) if float(fit.llr_pvalue) >= 0.001 else fmt_p(float(fit.llr_pvalue))}, "
+        f"McFadden's pseudo-R² = {fmt_num(float(fit.prsquared), 3)}."
     )
     return AnalysisResult(
         analysis_type="multinomial_logit",
@@ -411,17 +422,30 @@ def run_multinomial_logit(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisRes
         kpis=kpis,
         tables=tables,
         narrative=narrative,
+        plot_data=_coef_plot_data(
+            f"MNLogit Log-Odds Contrasts vs. {ref_cat}: {req.outcome}",
+            plot_terms,
+            plot_ests,
+            plot_lows,
+            plot_highs,
+            x_label="Log Relative Risk Estimate B (95% CI)",
+        )
+        if plot_terms
+        else None,
     )
 
 
 def run_zero_inflated(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     if not req.outcome or not req.predictors:
         raise ValueError("Zero-inflated count model requires a non-negative count 'outcome' and predictors.")
-    cols = list(dict.fromkeys([req.outcome, *req.predictors, *req.inflation_predictors]))
+    extra_cols = [req.offset_var] if req.offset_var else []
+    cols = list(dict.fromkeys([req.outcome, *req.predictors, *req.inflation_predictors, *extra_cols]))
     require_columns(ds.df, cols)
 
     sub = ds.df[cols].copy()
     sub[req.outcome] = coerce_numeric(sub[req.outcome], req.outcome)
+    if req.offset_var:
+        sub[req.offset_var] = coerce_numeric(sub[req.offset_var], req.offset_var)
     sub = sub.dropna()
     n_used = len(sub)
     y = sub[req.outcome].to_numpy(dtype=float)
@@ -439,15 +463,16 @@ def run_zero_inflated(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     else:
         exog_infl = pd.DataFrame({"Intercept": np.ones(n_used)}, index=exog_df.index)
 
+    offset_arr = sub[req.offset_var].to_numpy(dtype=float) if req.offset_var else None
     is_nb = req.zero_inflated_dist == "negative_binomial"
     dist_label = "Zero-Inflated Negative Binomial (ZINB)" if is_nb else "Zero-Inflated Poisson (ZIP)"
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         if is_nb:
-            mod = ZeroInflatedNegativeBinomialP(y, exog_df, exog_infl=exog_infl, inflation="logit")
+            mod = ZeroInflatedNegativeBinomialP(y, exog_df, exog_infl=exog_infl, offset=offset_arr, inflation="logit")
         else:
-            mod = ZeroInflatedPoisson(y, exog_df, exog_infl=exog_infl, inflation="logit")
+            mod = ZeroInflatedPoisson(y, exog_df, exog_infl=exog_infl, offset=offset_arr, inflation="logit")
         fit = mod.fit(method="bfgs", maxiter=400, disp=False)
 
     conf = fit.conf_int(alpha=req.alpha)
@@ -491,7 +516,8 @@ def run_zero_inflated(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
             columns=["Term", "B", "SE", "z", "p", "IRR (exp B)", "95% CI (IRR)"],
             rows=count_rows,
             align=["left"] + ["right"] * 6,
-            note=f"Log-Likelihood = {fit.llf:.2f}, AIC = {fit.aic:.1f}, BIC = {fit.bic:.1f}.",
+            note=f"Log-Likelihood = {fmt_num(float(fit.llf), 2)}, AIC = {fmt_num(float(fit.aic), 1)}, BIC = {fmt_num(float(fit.bic), 1)}."
+            + (f" Offset: {req.offset_var}." if req.offset_var else ""),
         ),
         ResultTable(
             title="Zero-Inflation Component (Logit Model for Structural Zeros)",
@@ -504,12 +530,18 @@ def run_zero_inflated(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     kpis = [
         KpiMetric(label="Model", value="ZINB" if is_nb else "ZIP", sub="Two-part mixture count model"),
         KpiMetric(label="Observed Zeros", value=f"{zero_frac * 100:.1f}%", sub=f"Mean count = {np.mean(y):.2f}"),
-        KpiMetric(label="AIC / BIC", value=f"{fit.aic:.1f}", sub=f"BIC = {fit.bic:.1f}"),
-        KpiMetric(label="Log-Likelihood", value=f"{fit.llf:.1f}", sub=f"N = {n_used}"),
+        KpiMetric(label="AIC / BIC", value=fmt_num(float(fit.aic), 1), sub=f"BIC = {fmt_num(float(fit.bic), 1)}"),
+        KpiMetric(label="Log-Likelihood", value=fmt_num(float(fit.llf), 1), sub=f"N = {n_used}"),
     ]
+    infl_clause = (
+        f" and {', '.join(req.inflation_predictors)} in the zero-inflation component"
+        if req.inflation_predictors
+        else " with an intercept-only zero-inflation component"
+    )
     narrative = (
         f"A {dist_label} model analyzed {req.outcome} ({zero_frac * 100:.1f}% zeros; N = {n_used}) with "
-        f"{', '.join(req.predictors)} in the count component (Log-Likelihood = {fit.llf:.2f}, AIC = {fit.aic:.1f})."
+        f"{', '.join(req.predictors)} in the count component{infl_clause} "
+        f"(Log-Likelihood = {fmt_num(float(fit.llf), 2)}, AIC = {fmt_num(float(fit.aic), 1)})."
     )
     return AnalysisResult(
         analysis_type="zero_inflated",
@@ -529,14 +561,18 @@ def run_zero_inflated(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
 def run_gee(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     if not req.outcome or not req.predictors or not req.cluster_var:
         raise ValueError("GEE requires 'outcome', 'predictors', and 'cluster_var'.")
-    cols = list(dict.fromkeys([req.outcome, req.cluster_var, *req.predictors]))
+    extra_cols = [c for c in (req.time_var, req.offset_var) if c]
+    cols = list(dict.fromkeys([req.outcome, req.cluster_var, *req.predictors, *extra_cols]))
     require_columns(ds.df, cols)
 
     sub = ds.df[cols].copy()
     sub[req.outcome] = coerce_numeric(sub[req.outcome], req.outcome)
+    if req.offset_var:
+        sub[req.offset_var] = coerce_numeric(sub[req.offset_var], req.offset_var)
     sub = sub.dropna()
-    # Sort by cluster so contiguous cluster blocks are guaranteed for statsmodels GEE
-    sub = sub.sort_values(by=req.cluster_var).reset_index(drop=True)
+    # Stable sort by cluster (and explicit time_var when provided) so AR(1) wave ordering is preserved
+    sort_cols = [req.cluster_var, req.time_var] if req.time_var else [req.cluster_var]
+    sub = sub.sort_values(by=sort_cols, kind="mergesort").reset_index(drop=True)
     n_used = len(sub)
     n_clusters = int(sub[req.cluster_var].nunique())
     if n_clusters < 3:
@@ -554,10 +590,18 @@ def run_gee(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
 
     rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions)
     formula = f"{q(req.outcome)} ~ {rhs}"
+    offset_arr = sub[req.offset_var].to_numpy(dtype=float) if req.offset_var else None
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        mod = smf.gee(formula, groups=sub[req.cluster_var], data=sub, family=fam_obj, cov_struct=cov_obj)
+        mod = smf.gee(
+            formula,
+            groups=sub[req.cluster_var],
+            data=sub,
+            family=fam_obj,
+            cov_struct=cov_obj,
+            offset=offset_arr,
+        )
         fit = mod.fit()
 
     conf = fit.conf_int(alpha=req.alpha)
@@ -573,9 +617,9 @@ def run_gee(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         p_v = float(fit.pvalues.iloc[idx])
         lo, hi = float(conf.iloc[idx, 0]), float(conf.iloc[idx, 1])
         if ratio_col:
-            rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v), fmt_num(_safe_exp(est)), f"[{fmt_num(_safe_exp(lo))}, {fmt_num(_safe_exp(hi))}]"])
+            rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v), fmt_num(_safe_exp(est)), fmt_ci(_safe_exp(lo), _safe_exp(hi))])
         else:
-            rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v), f"[{lo:.3f}, {hi:.3f}]"])
+            rows.append([lbl, fmt_num(est), fmt_num(se), fmt_num(z_v), fmt_p(p_v), fmt_ci(lo, hi)])
         terms_clean.append(lbl)
         ests.append(est)
         lows.append(lo)
@@ -595,14 +639,16 @@ def run_gee(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         if ratio_col
         else ["Term", "B", "Robust SE", "z", "p", "95% CI"]
     )
+    order_note = f", Ordered by = {req.time_var}" if req.time_var else ""
+    offset_note = f", Offset = {req.offset_var}" if req.offset_var else ""
     tables = [
         ResultTable(
             title=f"Generalized Estimating Equations (GEE: {fam_label}, {cov_label})",
             columns=columns,
             rows=rows,
             align=["left"] + ["right"] * (len(columns) - 1),
-            note=f"Clusters ({req.cluster_var}) = {n_clusters}, Observations = {n_used}, Working Correlation Param = {dep_str}, Scale = {fit.scale:.3f}"
-            + (f", QIC = {qic_val:.1f}." if qic_val is not None else "."),
+            note=f"Clusters ({req.cluster_var}) = {n_clusters}, Observations = {n_used}, Working Correlation Param = {dep_str}, Scale = {fmt_num(float(fit.scale), 3)}{order_note}{offset_note}"
+            + (f", QIC = {fmt_num(qic_val, 1)}." if qic_val is not None else "."),
         )
     ]
     kpis = [

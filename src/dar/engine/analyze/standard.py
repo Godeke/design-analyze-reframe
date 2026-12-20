@@ -14,6 +14,7 @@ from dar.engine.analyze._helpers import (
     coerce_numeric,
     fmt_num,
     fmt_p,
+    format_level_label,
     holm_adjust,
     levene_check,
     require_columns,
@@ -86,7 +87,8 @@ def run_descriptives(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
                 arr = gdf[col].to_numpy(dtype=float)
                 if len(arr) == 0:
                     continue
-                rows.append(_stats_row(f"{col} | {grp_name}", arr))
+                disp_grp = format_level_label(req.group_var, grp_name, ds.value_labels)
+                rows.append(_stats_row(f"{col} | {disp_grp}", arr))
                 ci_half = (
                     float(stats.t.ppf(0.975, len(arr) - 1) * np.std(arr, ddof=1) / math.sqrt(len(arr)))
                     if len(arr) > 1
@@ -94,7 +96,7 @@ def run_descriptives(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
                 )
                 col_groups.append(
                     {
-                        "label": str(grp_name),
+                        "label": disp_grp,
                         "mean": round(float(np.mean(arr)), 4),
                         "ci_low": round(float(np.mean(arr) - ci_half), 4),
                         "ci_high": round(float(np.mean(arr) + ci_half), 4),
@@ -111,11 +113,27 @@ def run_descriptives(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     else:
         n_used = len(ds.df)
         n_dropped = 0
+        ungrouped_means: list[dict[str, Any]] = []
         for col in cols:
             arr = coerce_numeric(ds.df[col], col).dropna().to_numpy(dtype=float)
             if len(arr) == 0:
                 continue
             rows.append(_stats_row(col, arr))
+            m_val = float(np.mean(arr))
+            ci_h = (
+                float(stats.t.ppf(0.975, len(arr) - 1) * np.std(arr, ddof=1) / math.sqrt(len(arr)))
+                if len(arr) > 1
+                else 0.0
+            )
+            ungrouped_means.append(
+                {
+                    "label": col,
+                    "mean": round(m_val, 4),
+                    "ci_low": round(m_val - ci_h, 4),
+                    "ci_high": round(m_val + ci_h, 4),
+                    "n": int(len(arr)),
+                }
+            )
         title = "Descriptive Statistics & Normality Checks"
 
     table = ResultTable(
@@ -155,6 +173,13 @@ def run_descriptives(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
             "type": "group_means_multi",
             "title": f"Group Means (95% CI) Stratified by {req.group_var}",
             "panels": panels[:12],
+        }
+    elif not req.group_var and ungrouped_means:
+        plot_data = {
+            "type": "group_means",
+            "title": f"Variable Means (95% CI) — {ds.name}",
+            "y_label": "Value",
+            "groups": ungrouped_means[:12],
         }
     else:
         plot_data = None
@@ -331,9 +356,11 @@ def run_t_independent(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         sub[col] = coerce_numeric(sub[col], col)
         sub = sub.dropna()
 
-        (g1_name, x1), (g2_name, x2), n_used = _extract_two_groups(
+        (g1_raw, x1), (g2_raw, x2), n_used = _extract_two_groups(
             sub, col, req.group_var, req.group_level_1, req.group_level_2, "Independent-samples t-test"
         )
+        g1_name = format_level_label(req.group_var, g1_raw, ds.value_labels)
+        g2_name = format_level_label(req.group_var, g2_raw, ds.value_labels)
         n_dropped = len(ds.df) - n_used
         if len(x1) < 2 or len(x2) < 2:
             raise ValueError("Each group must have at least 2 observations.")
@@ -1083,11 +1110,116 @@ def run_kruskal_wallis(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult
 
 
 def run_correlation(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
-    if not req.var1 or not req.var2:
-        raise ValueError("Correlation analysis requires 'var1' and 'var2'.")
-    require_columns(ds.df, [req.var1, req.var2])
+    # Multi-variable correlation matrix when >= 3 variables are selected via req.outcomes
+    matrix_vars = list(dict.fromkeys(req.outcomes)) if req.outcomes else []
+    if len(matrix_vars) == 2 and (not req.var1 or not req.var2):
+        var1, var2 = matrix_vars[0], matrix_vars[1]
+    elif len(matrix_vars) >= 3:
+        require_columns(ds.df, matrix_vars)
+        sub_m = pd.DataFrame({c: coerce_numeric(ds.df[c], c) for c in matrix_vars}).dropna()
+        n_used = len(sub_m)
+        if n_used < 4:
+            raise ValueError("Correlation matrix requires at least 4 complete rows.")
+        k = len(matrix_vars)
+        method = req.corr_method
+        if method == "pearson":
+            sym, name = "r", "Pearson's r"
+        elif method == "spearman":
+            sym, name = "ρ_s", "Spearman's ρ_s"
+        else:
+            sym, name = "τ_b", "Kendall's τ_b"
+
+        r_mat = np.ones((k, k), dtype=float)
+        p_mat = np.zeros((k, k), dtype=float)
+        pair_records: list[tuple[str, float, float]] = []
+        raw_ps: list[float] = []
+        for i in range(k):
+            xi = sub_m[matrix_vars[i]].to_numpy(dtype=float)
+            for j in range(i + 1, k):
+                xj = sub_m[matrix_vars[j]].to_numpy(dtype=float)
+                if method == "pearson":
+                    c_ij, p_ij = stats.pearsonr(xi, xj)
+                elif method == "spearman":
+                    c_ij, p_ij = stats.spearmanr(xi, xj)
+                else:
+                    c_ij, p_ij = stats.kendalltau(xi, xj)
+                c_f, p_f = float(c_ij), float(p_ij)
+                r_mat[i, j] = r_mat[j, i] = c_f if math.isfinite(c_f) else 0.0
+                p_mat[i, j] = p_mat[j, i] = p_f if math.isfinite(p_f) else 1.0
+                pair_records.append((f"{matrix_vars[i]} × {matrix_vars[j]}", c_f, p_f))
+                raw_ps.append(p_f if math.isfinite(p_f) else 1.0)
+
+        adj_ps = holm_adjust(raw_ps)
+        mat_rows: list[list[Any]] = []
+        for i, col in enumerate(matrix_vars):
+            row: list[Any] = [col]
+            for j in range(k):
+                if i == j:
+                    row.append("1.000")
+                else:
+                    sig = "***" if p_mat[i, j] < 0.001 else ("**" if p_mat[i, j] < 0.01 else ("*" if p_mat[i, j] < 0.05 else ""))
+                    row.append(f"{fmt_num(r_mat[i, j], 3)}{sig}")
+            mat_rows.append(row)
+
+        pair_rows = [
+            [lbl, n_used, fmt_num(c_f, 3), fmt_num(c_f**2, 3), fmt_p(p_f), fmt_p(pa)]
+            for (lbl, c_f, p_f), pa in zip(pair_records, adj_ps)
+        ]
+        strongest = max(pair_records, key=lambda x: abs(x[1]) if math.isfinite(x[1]) else -1.0)
+        n_sig_holm = sum(1 for pa in adj_ps if pa < req.alpha)
+
+        tables = [
+            ResultTable(
+                title=f"Correlation Matrix ({name}, Listwise N = {n_used})",
+                columns=["Variable", *matrix_vars],
+                rows=mat_rows,
+                align=["left"] + ["right"] * k,
+                note="* p < .05, ** p < .01, *** p < .001 (two-tailed, unadjusted).",
+            ),
+            ResultTable(
+                title=f"Pairwise Correlations with Holm-Adjusted p-Values ({name})",
+                columns=["Pair", "N", sym, f"{sym}²", "p (raw)", "p (Holm)"],
+                rows=pair_rows,
+                align=["left", "right", "right", "right", "right", "right"],
+            ),
+        ]
+        kpis = [
+            KpiMetric(label="Variables / Pairs", value=f"{k} / {len(pair_records)}", sub=name),
+            KpiMetric(label="Strongest Pair", value=f"{sym} = {fmt_num(strongest[1], 3)}", sub=strongest[0]),
+            KpiMetric(label="Significant (Holm)", value=f"{n_sig_holm} / {len(pair_records)}", sub=f"α = {req.alpha:g}"),
+            KpiMetric(label="Listwise N", value=f"{n_used:,}", sub=f"{len(ds.df) - n_used} dropped"),
+        ]
+        narrative = (
+            f"A {name} correlation matrix was computed across {k} variables ({len(pair_records)} unique pairs; listwise N = {n_used}). "
+            f"After Holm–Bonferroni adjustment, {n_sig_holm} of {len(pair_records)} correlations were statistically significant at α = {req.alpha:g}. "
+            f"The strongest association was between {strongest[0]} ({sym} = {fmt_num(strongest[1], 3)}, p {('= ' + fmt_p(strongest[2])) if strongest[2] >= 0.001 else fmt_p(strongest[2])})."
+        )
+        plot_data = {
+            "type": "heatmap",
+            "title": f"{name} Correlation Matrix (N = {n_used})",
+            "labels": matrix_vars,
+            "matrix": [[round(float(r_mat[i, j]), 3) for j in range(k)] for i in range(k)],
+        }
+        return AnalysisResult(
+            analysis_type="correlation",
+            analysis_label=f"Correlation Matrix ({name})",
+            category="standard",
+            dataset_name=ds.name,
+            n_used=n_used,
+            n_dropped=len(ds.df) - n_used,
+            kpis=kpis,
+            tables=tables,
+            narrative=narrative,
+            plot_data=plot_data,
+        )
+    else:
+        if not req.var1 or not req.var2:
+            raise ValueError("Correlation analysis requires 'var1' and 'var2' (or 2+ variables in 'outcomes').")
+        var1, var2 = req.var1, req.var2
+
+    require_columns(ds.df, [var1, var2])
     sub = pd.DataFrame(
-        {"x": coerce_numeric(ds.df[req.var1], req.var1), "y": coerce_numeric(ds.df[req.var2], req.var2)}
+        {"x": coerce_numeric(ds.df[var1], var1), "y": coerce_numeric(ds.df[var2], var2)}
     ).dropna()
     n_used = len(sub)
     if n_used < 4:
@@ -1123,7 +1255,7 @@ def run_correlation(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     table = ResultTable(
         title=f"Bivariate Correlation ({name})",
         columns=["Pair", "N", sym, "R² / Shared Var", "95% CI", "p"],
-        rows=[[f"{req.var1} × {req.var2}", n_used, fmt_num(coef), fmt_num(coef**2), ci_str, fmt_p(p_val)]],
+        rows=[[f"{var1} × {var2}", n_used, fmt_num(coef), fmt_num(coef**2), ci_str, fmt_p(p_val)]],
         align=["left", "right", "right", "right", "right", "right"],
     )
     kpis = [
@@ -1132,9 +1264,9 @@ def run_correlation(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         KpiMetric(label="Shared Variance", value=f"{coef**2 * 100:.1f}%", sub=f"{sym}² = {coef**2:.3f}"),
         KpiMetric(label="Pairs (N)", value=str(n_used), sub=f"{len(ds.df) - n_used} dropped"),
     ]
-    assumptions = [shapiro_check(x, f"Shapiro–Wilk ({req.var1})"), shapiro_check(y, f"Shapiro–Wilk ({req.var2})")]
+    assumptions = [shapiro_check(x, f"Shapiro–Wilk ({var1})"), shapiro_check(y, f"Shapiro–Wilk ({var2})")]
     narrative = (
-        f"A {name} correlation between {req.var1} and {req.var2} (N = {n_used}) showed "
+        f"A {name} correlation between {var1} and {var2} (N = {n_used}) showed "
         f"{sym} = {coef:.3f} (95% CI {ci_str}), p {('= ' + fmt_p(p_val)) if p_val >= 0.001 else fmt_p(p_val)}."
     )
 
@@ -1143,9 +1275,9 @@ def run_correlation(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     slope, intercept = np.polyfit(x, y, 1)
     plot_data = {
         "type": "scatter",
-        "title": f"{req.var2} vs. {req.var1} ({sym} = {coef:.3f})",
-        "x_label": req.var1,
-        "y_label": req.var2,
+        "title": f"{var2} vs. {var1} ({sym} = {coef:.3f})",
+        "x_label": var1,
+        "y_label": var2,
         "points": [{"x": round(float(x[i]), 4), "y": round(float(y[i]), 4)} for i in idx],
         "trendline": [
             {"x": round(float(np.min(x)), 4), "y": round(float(intercept + slope * np.min(x)), 4)},
@@ -1214,9 +1346,20 @@ def run_chi_square(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         _, fp = stats.fisher_exact(ct.to_numpy())
         fisher_p = float(fp)
 
+    row_labels = [format_level_label(req.var1, rl, ds.value_labels) for rl in ct.index]
+    col_labels = [format_level_label(req.var2, cl, ds.value_labels) for cl in ct.columns]
+
     obs_rows: list[list[Any]] = []
-    for i, row_lbl in enumerate(ct.index):
-        row_vals: list[Any] = [str(row_lbl)]
+    prop_series: list[dict[str, Any]] = []
+    for j, col_lbl in enumerate(col_labels):
+        vals = []
+        for i in range(r):
+            row_tot = float(ct.iloc[i].sum())
+            vals.append(round(float(ct.iloc[i, j]) / row_tot * 100.0, 2) if row_tot > 0 else 0.0)
+        prop_series.append({"name": col_lbl, "values": vals})
+
+    for i, row_lbl in enumerate(row_labels):
+        row_vals: list[Any] = [row_lbl]
         for j in range(c):
             row_vals.append(f"{int(ct.iloc[i, j])} ({expected[i, j]:.1f})")
         row_vals.append(int(ct.iloc[i].sum()))
@@ -1224,7 +1367,7 @@ def run_chi_square(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
 
     ct_table = ResultTable(
         title=f"Contingency Table: {req.var1} × {req.var2} — Observed (Expected)",
-        columns=[req.var1] + [str(col) for col in ct.columns] + ["Row Total"],
+        columns=[req.var1] + col_labels + ["Row Total"],
         rows=obs_rows,
         align=["left"] + ["right"] * (c + 1),
     )
@@ -1267,6 +1410,14 @@ def run_chi_square(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         tables=[ct_table, test_table],
         assumptions=assumptions,
         narrative=narrative,
+        plot_data={
+            "type": "grouped_bar",
+            "title": f"Row Distribution (%): {req.var2} within {req.var1}",
+            "x_label": req.var1,
+            "y_label": "Row Percentage (%)",
+            "categories": row_labels,
+            "series": prop_series,
+        },
         design_bridge=bridge,
     )
 
@@ -1312,6 +1463,7 @@ def run_reliability(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     # Item-total statistics (SPSS style)
     total_scores = np.sum(mat, axis=1)
     item_rows: list[list[Any]] = []
+    citc_bars: list[dict[str, Any]] = []
     for idx, col in enumerate(items):
         rest_mat = np.delete(mat, idx, axis=1)
         rest_sum = total_scores - mat[:, idx]
@@ -1326,6 +1478,8 @@ def run_reliability(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
                 fmt_num(alpha_del, 3),
             ]
         )
+        if math.isfinite(citc):
+            citc_bars.append({"label": col, "value": round(citc, 4)})
 
     table = ResultTable(
         title="Item-Total Reliability Diagnostics (SPSS Style)",
@@ -1353,4 +1507,13 @@ def run_reliability(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         kpis=kpis,
         tables=[table],
         narrative=narrative,
+        plot_data={
+            "type": "bar",
+            "title": f"Corrected Item-Total Correlations (Cronbach's α = {alpha_val:.3f})",
+            "y_label": "Corrected Item-Total r",
+            "bars": citc_bars,
+            "y_lim": [0.0, 1.0],
+        }
+        if citc_bars
+        else None,
     )

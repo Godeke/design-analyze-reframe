@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import os
+import sys
 from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -17,14 +20,16 @@ from dar.api.routes_review import router as review_router
 
 
 def _find_frontend_dir() -> Path:
-    """Locate the static Vanilla JS frontend directory relative to repo/package."""
+    """Locate the static Vanilla JS frontend directory across editable, wheel, and cwd layouts."""
     here = Path(__file__).resolve()
     candidates = [
         here.parents[2] / "frontend",  # editable repo layout: <repo>/src/dar/main.py -> <repo>/frontend
+        here.parent / "frontend",  # packaged alongside dar module
+        Path(sys.prefix) / "share" / "dar" / "frontend",  # wheel data-files install layout
         Path.cwd() / "frontend",
     ]
     for path in candidates:
-        if path.is_dir():
+        if path.is_dir() and (path / "index.html").is_file():
             return path
     return candidates[0]
 
@@ -33,8 +38,19 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="Design–Analyze–Review",
         version=__version__,
-        description="Local-first academic research workbench: Design, Analyze, Review.",
+        description="Local-first, hosted-ready academic research workbench: Design, Analyze, Review.",
     )
+
+    cors_raw = os.environ.get("DAR_CORS_ORIGINS", "").strip()
+    if cors_raw:
+        origins = [o.strip() for o in cors_raw.split(",") if o.strip()]
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
 
     @app.get("/api/health")
     def health() -> dict[str, str]:

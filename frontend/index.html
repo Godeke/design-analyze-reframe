@@ -25,7 +25,7 @@
           <span class="pillar-num">2</span> Analyze
         </button>
         <button class="pillar-tab" data-pillar="review" type="button">
-          <span class="pillar-num">3</span> Review
+          <span class="pillar-num">3</span> Review <span id="review-pin-badge" class="pin-badge hidden">0</span>
         </button>
       </nav>
 
@@ -293,6 +293,9 @@
 
             <div class="table-actions">
               <button type="button" class="btn btn-secondary btn-sm" id="copy-table-btn">Copy APA Table (Word / Docs)</button>
+              <button type="button" class="btn btn-primary btn-sm" id="pin-design-review-btn">Pin to Review</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="copy-design-code-btn">Copy Python</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="download-docx-report-btn">Download .docx</button>
               <button type="button" class="btn btn-ghost btn-sm" id="download-html-report-btn">Download HTML Report</button>
               <button type="button" class="btn btn-ghost btn-sm" id="download-tex-report-btn">Download .tex</button>
             </div>
@@ -315,7 +318,7 @@
         <div class="btn-group">
           <label class="btn btn-primary btn-sm file-upload-btn">
             Upload Dataset…
-            <input type="file" id="dataset-file-input" accept=".csv,.tsv,.xlsx,.xls,.sav,.zsav,.dta,.sas7bdat,.xpt" hidden />
+            <input type="file" id="dataset-file-input" accept=".csv,.tsv,.xlsx,.sav,.zsav,.dta,.sas7bdat,.xpt" hidden />
           </label>
           <button type="button" class="btn btn-secondary btn-sm" id="load-sample-clinical">Sample: Clinical Trial</button>
           <button type="button" class="btn btn-secondary btn-sm" id="load-sample-longitudinal">Sample: Longitudinal Panel</button>
@@ -332,6 +335,7 @@
           <div class="btn-group">
             <select id="dataset-select" class="compact-select" aria-label="Active dataset"></select>
             <button type="button" class="btn btn-ghost btn-sm" id="toggle-inspector-btn">Inspect Variables &amp; Data</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="delete-dataset-btn" title="Remove active dataset from workspace">Delete</button>
           </div>
         </div>
         <div id="ds-upload-error" class="alert alert-error hidden" role="alert"></div>
@@ -441,6 +445,9 @@
               </div>
               <div class="table-actions">
                 <button type="button" class="btn btn-secondary btn-sm" id="copy-analyze-table-btn">Copy APA Table (Word / Docs)</button>
+                <button type="button" class="btn btn-primary btn-sm" id="pin-analyze-review-btn">Pin to Review</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="copy-analyze-code-btn">Copy Python</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="analyze-dl-docx">Download .docx</button>
                 <button type="button" class="btn btn-ghost btn-sm" id="analyze-dl-html">Download HTML Report</button>
                 <button type="button" class="btn btn-ghost btn-sm" id="analyze-dl-tex">Download .tex</button>
               </div>
@@ -466,14 +473,62 @@
             <button type="button" class="tab-pill" data-review-source="analyze">From Analyze</button>
           </div>
           <button type="button" class="btn btn-primary btn-sm" id="review-dl-svg">Download Vector SVG</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="review-dl-png">Download 300-DPI PNG</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="review-dl-png">Download PNG</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="review-dl-docx">Download .docx</button>
           <button type="button" class="btn btn-secondary btn-sm" id="review-dl-html">Download APA HTML</button>
           <button type="button" class="btn btn-secondary btn-sm" id="review-dl-tex">Download LaTeX (.tex)</button>
           <button type="button" class="btn btn-secondary btn-sm" id="review-dl-md">Download Markdown</button>
         </div>
       </div>
 
-      <div class="review-grid">
+      <!-- Figure Style Customization Bar -->
+      <div class="card figure-style-bar">
+        <div class="figure-style-grid">
+          <div class="field">
+            <label for="fig-custom-title">Custom Figure Title (optional)</label>
+            <input id="fig-custom-title" type="text" placeholder="Auto-generated title" />
+          </div>
+          <div class="field">
+            <label for="fig-custom-xlabel">X-Axis Label</label>
+            <input id="fig-custom-xlabel" type="text" placeholder="Auto" />
+          </div>
+          <div class="field">
+            <label for="fig-custom-ylabel">Y-Axis Label</label>
+            <input id="fig-custom-ylabel" type="text" placeholder="Auto" />
+          </div>
+          <div class="field">
+            <label for="fig-palette">Palette</label>
+            <select id="fig-palette">
+              <option value="academic" selected>Academic Blue (Okabe–Ito)</option>
+              <option value="viridis">Viridis (Colorblind-Safe)</option>
+              <option value="grayscale">Grayscale (Print)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="fig-dpi">PNG DPI</label>
+            <select id="fig-dpi">
+              <option value="150">150 DPI</option>
+              <option value="300" selected>300 DPI (Journal)</option>
+              <option value="600">600 DPI (Print)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="fig-size">Dimensions</label>
+            <select id="fig-size">
+              <option value="">Auto</option>
+              <option value="7.2x4.4">Standard (7.2 × 4.4 in)</option>
+              <option value="9.0x4.2">Wide (9.0 × 4.2 in)</option>
+              <option value="6.0x5.5">Compact Square (6.0 × 5.5 in)</option>
+            </select>
+          </div>
+        </div>
+        <div class="btn-group" style="margin-top: 10px;">
+          <button type="button" class="btn btn-secondary btn-sm" id="fig-apply-style">Apply Figure Style</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="fig-reset-style">Reset Defaults</button>
+        </div>
+      </div>
+
+      <div class="review-grid" style="margin-top: 16px;">
         <div class="card">
           <div class="card-header">
             <h3>Publication Figure Preview (Matplotlib SVG)</h3>
@@ -486,11 +541,52 @@
 
         <div class="card">
           <div class="card-header">
-            <h3>Manuscript Bundle Preview</h3>
+            <h3>Manuscript Preview</h3>
           </div>
-          <p class="muted small">Draft Methods Paragraph</p>
+          <p class="muted small" id="review-narrative-heading">Draft Methods Paragraph</p>
           <blockquote class="narrative-box" id="review-narrative-preview"></blockquote>
           <div class="apa-preview" id="review-table-preview"></div>
+        </div>
+      </div>
+
+      <!-- Pinned Multi-Analysis Manuscript Bundle & Workspace Persistence -->
+      <div class="card" style="margin-top: 18px;">
+        <div class="card-header">
+          <div>
+            <h3>Pinned Manuscript Bundle &amp; Workspace</h3>
+            <p class="muted small">Pin outputs from Design and Analyze to compile one combined APA Methods &amp; Results document, or save/restore your project snapshot.</p>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-ghost btn-sm" id="workspace-save-btn">Save Workspace (.dar.json)</button>
+            <label class="btn btn-ghost btn-sm file-upload-btn">
+              Load Workspace…
+              <input type="file" id="workspace-load-input" accept=".json,.dar.json" hidden />
+            </label>
+          </div>
+        </div>
+
+        <div class="field-row" style="margin-bottom: 12px;">
+          <div class="field">
+            <label for="bundle-title-input">Manuscript Title</label>
+            <input id="bundle-title-input" type="text" value="Academic Research Manuscript Bundle" />
+          </div>
+          <div class="field">
+            <label for="bundle-subtitle-input">Subtitle / Author Note</label>
+            <input id="bundle-subtitle-input" type="text" value="Generated by Design–Analyze–Review (DAR)" />
+          </div>
+        </div>
+
+        <div id="review-bundle-error" class="alert alert-error hidden" role="alert"></div>
+        <div id="pinned-bundle-list" class="pinned-list">
+          <p class="muted small">No items pinned yet. Click <strong>Pin to Review</strong> on any Design or Analyze result.</p>
+        </div>
+
+        <div class="table-actions" style="margin-top: 14px;">
+          <button type="button" class="btn btn-primary btn-sm" id="bundle-dl-docx" disabled>Export Combined .docx</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="bundle-dl-html" disabled>Export Combined HTML</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="bundle-dl-tex" disabled>Export Combined LaTeX</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="bundle-dl-md" disabled>Export Combined Markdown</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="bundle-clear-btn" disabled>Clear Pinned</button>
         </div>
       </div>
     </section>
