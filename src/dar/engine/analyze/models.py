@@ -13,6 +13,7 @@ class VariableInfo(BaseModel):
     name: str
     label: str | None = None
     inferred_type: Literal["numeric", "categorical", "binary", "datetime", "text"]
+    measurement_level: Literal["nominal", "ordinal", "scale"] = "scale"
     dtype: str
     n_non_null: int
     n_missing: int
@@ -102,6 +103,12 @@ class AnalyzeRequest(BaseModel):
     covariates: list[str] = Field(default_factory=list)
     var1: str | None = None
     var2: str | None = None
+    row_vars: list[str] = Field(default_factory=list)
+    col_vars: list[str] = Field(default_factory=list)
+    layer_var: str | None = None
+    crosstab_cells: list[Literal["expected", "row_pct", "col_pct", "total_pct", "std_resid"]] = Field(
+        default_factory=lambda: ["row_pct"]
+    )
     items: list[str] = Field(default_factory=list)
     cluster_var: str | None = None
     time_var: str | None = None

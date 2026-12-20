@@ -241,6 +241,7 @@ class TestWilkinsonInvarianceAndEdgeCases:
 
         configs = [
             (clin, {"analysis_type": "descriptives", "outcomes": ["post_score", "age"]}),
+            (clin, {"analysis_type": "crosstabs", "row_vars": ["treatment", "site"], "col_vars": ["remission", "improvement_ordinal"]}),
             (clin, {"analysis_type": "t_independent", "outcome": "post_score", "group_var": "site"}),
             (clin, {"analysis_type": "t_paired", "var1": "post_score", "var2": "baseline_score"}),
             (clin, {"analysis_type": "t_one_sample", "outcome": "post_score", "mu0": 50.0}),

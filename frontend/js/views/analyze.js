@@ -103,12 +103,26 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
     return state.dataset.variables
       .filter(
         (v) =>
+          v.measurement_level === "nominal" ||
+          v.measurement_level === "ordinal" ||
           v.inferred_type === "categorical" ||
           v.inferred_type === "binary" ||
-          (v.levels && v.levels.length >= 2 && v.levels.length <= 20) ||
+          (v.levels && v.levels.length >= 2 && v.levels.length <= 50) ||
           (v.value_labels && Object.keys(v.value_labels).length >= 2)
       )
       .map((v) => v.name);
+  }
+
+  function getNominalOrdinalVars() {
+    if (!state.dataset) return [];
+    return state.dataset.variables.filter(
+      (v) =>
+        v.measurement_level === "nominal" ||
+        v.measurement_level === "ordinal" ||
+        v.inferred_type === "categorical" ||
+        v.inferred_type === "binary" ||
+        (v.levels && v.levels.length >= 2 && v.levels.length <= 50)
+    );
   }
 
   function getMultiClassCols() {
@@ -162,14 +176,15 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
     dsName.textContent = summary.name;
     dsMeta.textContent = ` · ${summary.n_rows.toLocaleString()} rows × ${summary.n_cols} columns (${summary.source_format.toUpperCase()})`;
 
-    // Variables inspector table (including SPSS/Stata value labels)
+    // Variables inspector table (including measurement level & SPSS/Stata value labels)
     const varRows = summary.variables
       .map((v) => {
         const lblText = (v.label || "—") + formatValueLabelsPreview(v.value_labels);
+        const meas = v.measurement_level || "scale";
         return `
         <tr>
           <td><strong>${escapeHtml(v.name)}</strong></td>
-          <td><span class="type-badge">${escapeHtml(v.inferred_type)}</span></td>
+          <td><span class="type-badge">${escapeHtml(meas)}</span></td>
           <td>${v.n_unique}</td>
           <td>${v.n_missing}</td>
           <td>${escapeHtml(lblText)}</td>
@@ -178,7 +193,7 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
       .join("");
     document.getElementById("ds-variables-table").innerHTML = `
       <table class="mini-table">
-        <thead><tr><th>Column</th><th>Type</th><th>Unique</th><th>Missing</th><th>Label &amp; Value Labels (SPSS/SAS/Stata)</th></tr></thead>
+        <thead><tr><th>Column</th><th>Level</th><th>Unique</th><th>Missing</th><th>Label &amp; Value Labels (SPSS/SAS/Stata)</th></tr></thead>
         <tbody>${varRows}</tbody>
       </table>`;
 
@@ -235,6 +250,62 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
       const defVars = new Set(numCols.filter((c) => !c.startsWith("scale_")).slice(0, 4));
       htmlParts.push(makeCheckPills("outcomes", "Numeric Variables", numCols, defVars));
       htmlParts.push(makeSelectField("opt_group_var", "Optional Stratify / Group By", catCols, "", true));
+    } else if (type === "crosstabs") {
+      const nomOrdVars = getNominalOrdinalVars();
+      const nomOrdNames = nomOrdVars.map((v) => v.name);
+      const nomOrdPills = (pillName, label, checkedSet, extraHeader = "") => {
+        const pills = nomOrdVars
+          .map((v) => {
+            const checked = checkedSet.has(v.name) ? "checked" : "";
+            const tag = v.measurement_level === "ordinal" ? "ord" : "nom";
+            return `<label class="check-pill" title="${escapeHtml(v.label || v.name)} (${tag}, ${v.n_unique} levels)"><input type="checkbox" name="${pillName}" value="${escapeHtml(v.name)}" ${checked} /><span>${escapeHtml(v.name)} <em style="opacity:.65;font-size:10.5px;">(${tag})</em></span></label>`;
+          })
+          .join("");
+        return `
+          <div class="field">
+            <div class="label-between">
+              <label>${label}</label>
+              ${extraHeader}
+            </div>
+            <div class="check-pills">${pills || '<span class="muted small">No nominal or ordinal columns detected</span>'}</div>
+          </div>`;
+      };
+
+      const defRows = new Set(["treatment", "site", "group"].filter((c) => nomOrdNames.includes(c)));
+      if (!defRows.size && nomOrdNames.length) defRows.add(nomOrdNames[0]);
+      const defCols = new Set(["remission", "improvement_ordinal", "binary_success"].filter((c) => nomOrdNames.includes(c) && !defRows.has(c)));
+      if (!defCols.size && nomOrdNames.length > 1) {
+        const second = nomOrdNames.find((c) => !defRows.has(c));
+        if (second) defCols.add(second);
+      }
+
+      const rowBtns = `<span class="btn-group" style="gap:6px;"><button type="button" class="link-btn" id="xt-all-pairs-btn">All Nominal &amp; Ordinal</button><button type="button" class="link-btn" id="xt-clear-cols-btn">Clear Cols</button></span>`;
+      htmlParts.push(nomOrdPills("row_vars", "Row Variable(s) (Nominal & Ordinal)", defRows, rowBtns));
+      htmlParts.push(nomOrdPills("col_vars", "Column Variable(s) (leave empty for all-pairs across Rows)", defCols));
+      htmlParts.push(
+        makeSelectField(
+          "opt_layer_var",
+          "Optional Layer / Stratify Variable (3-Way Tables)",
+          nomOrdNames,
+          "",
+          true,
+          "— None (2-Way Tables) —"
+        )
+      );
+      const cellOptions = [
+        { val: "row_pct", lbl: "Row %" },
+        { val: "col_pct", lbl: "Col %" },
+        { val: "total_pct", lbl: "Total %" },
+        { val: "expected", lbl: "Expected" },
+        { val: "std_resid", lbl: "Std. Residuals (z)" },
+      ];
+      const cellPills = cellOptions
+        .map(
+          (o) =>
+            `<label class="check-pill"><input type="checkbox" name="crosstab_cells" value="${o.val}" ${o.val === "row_pct" ? "checked" : ""} /><span>${o.lbl}</span></label>`
+        )
+        .join("");
+      htmlParts.push(`<div class="field"><label>Cell Display (Observed Counts +)</label><div class="check-pills">${cellPills}</div></div>`);
     } else if (type === "t_independent" || type === "mann_whitney") {
       const defOut = new Set([pickDefault(["post_score", "outcome"], numCols)].filter(Boolean));
       htmlParts.push(makeCheckPills("outcomes", "Outcome Variable(s) (select 1 or more)", numCols, defOut));
@@ -614,6 +685,15 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
       if (groupVar) grpExcl.set(groupVar, "Ineligible: selected as Grouping Variable");
       setCheckPillsExcluded("outcomes", grpExcl);
     }
+
+    // 7. Crosstabs: Layer variable cannot also be checked in Row or Column variables
+    if (analysisSelect.value === "crosstabs") {
+      const layerVar = valOf("opt_layer_var");
+      const layerExcl = new Map();
+      if (layerVar) layerExcl.set(layerVar, "Ineligible: selected as Layer / Stratify variable");
+      setCheckPillsExcluded("row_vars", layerExcl);
+      setCheckPillsExcluded("col_vars", layerExcl);
+    }
   }
 
   function checkedValues(name) {
@@ -659,9 +739,17 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
     if (weightVar) payload.weight_var = weightVar;
     const offsetVar = valOf("opt_offset_var");
     if (offsetVar) payload.offset_var = offsetVar;
+    const layerVar = valOf("opt_layer_var");
+    if (layerVar) payload.layer_var = layerVar;
 
     const outcomes = checkedValues("outcomes");
     if (outcomes.length) payload.outcomes = outcomes;
+    const rowVars = checkedValues("row_vars");
+    if (rowVars.length) payload.row_vars = rowVars;
+    const colVars = checkedValues("col_vars");
+    if (colVars.length) payload.col_vars = colVars;
+    const xtCells = checkedValues("crosstab_cells");
+    if (type === "crosstabs") payload.crosstab_cells = xtCells;
     const predictors = checkedValues("predictors").filter((p) => p !== outcome);
     if (predictors.length) payload.predictors = predictors;
     const inflPreds = checkedValues("inflation_predictors").filter((p) => p !== outcome);
@@ -817,10 +905,25 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
       syncGlmExtras();
     } else if (
       e.target.matches(
-        "#opt_outcome, #opt_cluster_var, #opt_time_var, #opt_between_var, #opt_offset_var, #opt_var1, #opt_var2, #opt_group_level_1, #opt_group_level_2, input[name='categorical_predictors'], input[name='outcomes']"
+        "#opt_outcome, #opt_cluster_var, #opt_time_var, #opt_between_var, #opt_offset_var, #opt_layer_var, #opt_var1, #opt_var2, #opt_group_level_1, #opt_group_level_2, input[name='categorical_predictors'], input[name='outcomes']"
       )
     ) {
       syncRoleExclusions();
+    }
+  });
+
+  dynamicFields.addEventListener("click", (e) => {
+    if (e.target.matches("#xt-all-pairs-btn")) {
+      dynamicFields.querySelectorAll('input[name="row_vars"]:not(:disabled)').forEach((inp) => {
+        inp.checked = true;
+      });
+      dynamicFields.querySelectorAll('input[name="col_vars"]').forEach((inp) => {
+        inp.checked = false;
+      });
+    } else if (e.target.matches("#xt-clear-cols-btn")) {
+      dynamicFields.querySelectorAll('input[name="col_vars"]').forEach((inp) => {
+        inp.checked = false;
+      });
     }
   });
 

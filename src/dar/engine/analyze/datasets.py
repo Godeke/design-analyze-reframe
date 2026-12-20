@@ -37,6 +37,7 @@ class StoredDataset:
     df: pd.DataFrame
     variable_labels: dict[str, str] = field(default_factory=dict)
     value_labels: dict[str, dict[str, str]] = field(default_factory=dict)
+    variable_measures: dict[str, str] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
 
@@ -167,11 +168,25 @@ def summarize_dataset(ds: StoredDataset, preview_limit: int = 12) -> DatasetSumm
         if (inf_type in ("categorical", "binary") or is_int_like or str(col) in ds.value_labels) and 2 <= n_uniq <= 50:
             levels = sorted(str(v) for v in non_null.unique().tolist())
         val_lbls = {str(k): str(v) for k, v in ds.value_labels.get(col, {}).items()}
+
+        raw_measure = ds.variable_measures.get(str(col), "").lower()
+        if raw_measure in ("nominal", "ordinal", "scale"):
+            measure: str = raw_measure
+        elif inf_type in ("categorical", "binary"):
+            measure = "nominal"
+        elif is_int_like and 2 <= n_uniq <= 15:
+            measure = "ordinal"
+        elif str(col) in ds.value_labels and 2 <= n_uniq <= 50:
+            measure = "ordinal" if pd.api.types.is_numeric_dtype(ser) else "nominal"
+        else:
+            measure = "scale"
+
         variables.append(
             VariableInfo(
                 name=str(col),
                 label=ds.variable_labels.get(str(col)),
                 inferred_type=inf_type,
+                measurement_level=measure,
                 dtype=str(ser.dtype),
                 n_non_null=int(len(non_null)),
                 n_missing=int(ser.isna().sum()),
@@ -198,7 +213,9 @@ def summarize_dataset(ds: StoredDataset, preview_limit: int = 12) -> DatasetSumm
     )
 
 
-def _extract_pyreadstat_metadata(meta: Any) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+def _extract_pyreadstat_metadata(
+    meta: Any,
+) -> tuple[dict[str, str], dict[str, dict[str, str]], dict[str, str]]:
     var_labels: dict[str, str] = {}
     if getattr(meta, "column_names_to_labels", None):
         for k, v in meta.column_names_to_labels.items():
@@ -210,7 +227,13 @@ def _extract_pyreadstat_metadata(meta: Any) -> tuple[dict[str, str], dict[str, d
         for col, mapping in meta.variable_value_labels.items():
             if mapping:
                 val_labels[str(col)] = {str(k): str(v) for k, v in mapping.items()}
-    return var_labels, val_labels
+
+    var_measures: dict[str, str] = {}
+    if getattr(meta, "variable_measure", None):
+        for col, meas in meta.variable_measure.items():
+            if meas and str(meas).lower() in ("nominal", "ordinal", "scale"):
+                var_measures[str(col)] = str(meas).lower()
+    return var_labels, val_labels, var_measures
 
 
 def load_dataset_from_bytes(filename: str, content: bytes) -> StoredDataset:
@@ -228,6 +251,7 @@ def load_dataset_from_bytes(filename: str, content: bytes) -> StoredDataset:
     fmt = SUPPORTED_EXTENSIONS[ext]
     var_labels: dict[str, str] = {}
     val_labels: dict[str, dict[str, str]] = {}
+    var_measures: dict[str, str] = {}
     notes: list[str] = []
 
     with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
@@ -243,19 +267,19 @@ def load_dataset_from_bytes(filename: str, content: bytes) -> StoredDataset:
             df = pd.read_excel(tmp_path, engine="openpyxl")
         elif fmt == "spss":
             df, meta = pyreadstat.read_sav(tmp_path)
-            var_labels, val_labels = _extract_pyreadstat_metadata(meta)
-            notes.append("Imported SPSS metadata (variable labels and value labels preserved).")
+            var_labels, val_labels, var_measures = _extract_pyreadstat_metadata(meta)
+            notes.append("Imported SPSS metadata (variable labels, value labels, and measurement levels preserved).")
         elif fmt == "stata":
             df, meta = pyreadstat.read_dta(tmp_path)
-            var_labels, val_labels = _extract_pyreadstat_metadata(meta)
+            var_labels, val_labels, var_measures = _extract_pyreadstat_metadata(meta)
             notes.append("Imported Stata metadata (variable labels and value labels preserved).")
         elif fmt == "sas":
             df, meta = pyreadstat.read_sas7bdat(tmp_path)
-            var_labels, val_labels = _extract_pyreadstat_metadata(meta)
+            var_labels, val_labels, var_measures = _extract_pyreadstat_metadata(meta)
             notes.append("Imported SAS7BDAT dataset and variable labels.")
         elif fmt == "sas_xport":
             df, meta = pyreadstat.read_xport(tmp_path)
-            var_labels, val_labels = _extract_pyreadstat_metadata(meta)
+            var_labels, val_labels, var_measures = _extract_pyreadstat_metadata(meta)
             notes.append("Imported SAS XPORT (.xpt) dataset and variable labels.")
         else:
             raise ValueError(f"Unsupported format: {fmt}")
@@ -278,6 +302,7 @@ def load_dataset_from_bytes(filename: str, content: bytes) -> StoredDataset:
         df=df,
         variable_labels=var_labels,
         value_labels=val_labels,
+        variable_measures=var_measures,
         notes=notes,
     )
 

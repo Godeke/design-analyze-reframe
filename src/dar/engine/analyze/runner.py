@@ -27,6 +27,7 @@ from dar.engine.analyze.models import AnalysisResult, AnalyzeRequest
 from dar.engine.analyze.standard import (
     run_chi_square,
     run_correlation,
+    run_crosstabs,
     run_descriptives,
     run_kruskal_wallis,
     run_mann_whitney,
@@ -42,6 +43,7 @@ Handler = Callable[[StoredDataset, AnalyzeRequest], AnalysisResult]
 HANDLERS: dict[str, Handler] = {
     # M2 Standard Parametric & Non-Parametric
     "descriptives": run_descriptives,
+    "crosstabs": run_crosstabs,
     "t_independent": run_t_independent,
     "t_paired": run_t_paired,
     "t_one_sample": run_t_one_sample,
@@ -71,6 +73,7 @@ HANDLERS: dict[str, Handler] = {
 ANALYSIS_CATALOG: list[dict[str, Any]] = [
     # Standard
     {"id": "descriptives", "label": "Descriptives & Normality", "group": "Standard & Non-Parametric"},
+    {"id": "crosstabs", "label": "Cross-Tabulation Tables (Nominal & Ordinal)", "group": "Standard & Non-Parametric"},
     {"id": "t_independent", "label": "Independent-Samples t-Test (Welch / Student)", "group": "Standard & Non-Parametric"},
     {"id": "t_paired", "label": "Paired-Samples t-Test", "group": "Standard & Non-Parametric"},
     {"id": "t_one_sample", "label": "One-Sample t-Test", "group": "Standard & Non-Parametric"},

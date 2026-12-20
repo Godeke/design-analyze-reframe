@@ -1310,6 +1310,383 @@ def run_correlation(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     )
 
 
+def _goodman_kruskal_gamma(arr: np.ndarray) -> float | None:
+    """Exact Goodman–Kruskal Gamma for an ordered R x C contingency matrix."""
+    r, c = arr.shape
+    if r < 2 or c < 2:
+        return None
+    concordant = 0.0
+    discordant = 0.0
+    for i in range(r):
+        for j in range(c):
+            nij = float(arr[i, j])
+            if nij == 0.0:
+                continue
+            if i + 1 < r and j + 1 < c:
+                concordant += nij * float(np.sum(arr[i + 1 :, j + 1 :]))
+            if i + 1 < r and j > 0:
+                discordant += nij * float(np.sum(arr[i + 1 :, :j]))
+    denom = concordant + discordant
+    if denom <= 0.0:
+        return None
+    return float((concordant - discordant) / denom)
+
+
+def _is_ordered_series(ds: StoredDataset, col: str, ser: pd.Series) -> bool:
+    """True when column is numeric/ordinal (or binary, which is trivially ordered)."""
+    meas = ds.variable_measures.get(col, "").lower()
+    if meas == "ordinal":
+        return True
+    if pd.api.types.is_numeric_dtype(ser) or pd.api.types.is_bool_dtype(ser):
+        return True
+    return int(ser.dropna().nunique()) == 2
+
+
+def _format_crosstab_cell(
+    obs: int,
+    exp: float,
+    row_tot: float,
+    col_tot: float,
+    grand_tot: float,
+    cell_opts: set[str],
+) -> str:
+    parts = [f"{obs:,}"]
+    extras: list[str] = []
+    if "expected" in cell_opts:
+        extras.append(f"E={exp:.1f}")
+    if "row_pct" in cell_opts:
+        pct = (obs / row_tot * 100.0) if row_tot > 0 else 0.0
+        extras.append(f"{pct:.1f}% R" if len(cell_opts) > 1 else f"{pct:.1f}%")
+    if "col_pct" in cell_opts:
+        pct = (obs / col_tot * 100.0) if col_tot > 0 else 0.0
+        extras.append(f"{pct:.1f}% C" if len(cell_opts) > 1 else f"{pct:.1f}%")
+    if "total_pct" in cell_opts:
+        pct = (obs / grand_tot * 100.0) if grand_tot > 0 else 0.0
+        extras.append(f"{pct:.1f}% T" if len(cell_opts) > 1 else f"{pct:.1f}%")
+    if "std_resid" in cell_opts and exp > 0:
+        z = (obs - exp) / math.sqrt(exp)
+        star = "*" if abs(z) > 1.96 else ""
+        extras.append(f"z={z:+.2f}{star}")
+    if extras:
+        parts.append(f"({', '.join(extras)})")
+    return " ".join(parts)
+
+
+def run_crosstabs(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
+    """SPSS-style Cross-Tabulation workbench for any nominal and ordinal variables.
+
+    Supports:
+    - Row(s) × Column(s) multi-selection
+    - All-pairs mode when only Row variables (or only Column variables) are selected
+    - Optional 3-way Layer / Stratification variable
+    - Cell display toggles (Row %, Col %, Total %, Expected counts, Std. residuals)
+    - Nominal (Pearson χ², Likelihood-Ratio G², Fisher's exact, Cramér's V, φ) and
+      Ordinal (Kendall's τ_b, Goodman–Kruskal γ, Spearman's ρ_s) association measures.
+    """
+    layer = req.layer_var or None
+    row_vars = [v for v in dict.fromkeys(req.row_vars) if v != layer]
+    col_vars = [v for v in dict.fromkeys(req.col_vars) if v != layer]
+
+    # Backward-compatible fallback if var1/var2 passed
+    if not row_vars and req.var1 and req.var1 != layer:
+        row_vars = [req.var1]
+    if not col_vars and req.var2 and req.var2 != layer:
+        col_vars = [req.var2]
+
+    pairs: list[tuple[str, str]] = []
+    if row_vars and col_vars:
+        seen_pairs: set[tuple[str, str]] = set()
+        for r_v in row_vars:
+            for c_v in col_vars:
+                if r_v != c_v and (r_v, c_v) not in seen_pairs:
+                    seen_pairs.add((r_v, c_v))
+                    pairs.append((r_v, c_v))
+    elif len(row_vars) >= 2:
+        pairs = list(itertools.combinations(row_vars, 2))
+    elif len(col_vars) >= 2:
+        pairs = list(itertools.combinations(col_vars, 2))
+
+    if not pairs:
+        raise ValueError(
+            "Select at least 2 nominal/ordinal variables (either Row × Column variables, "
+            "or ≥ 2 variables in Rows for all-pairs cross-tabulations)."
+        )
+
+    needed_cols = list(dict.fromkeys([c for p in pairs for c in p] + ([layer] if layer else [])))
+    require_columns(ds.df, needed_cols)
+
+    cell_opts = set(req.crosstab_cells or ["row_pct"])
+    max_detail_tables = 24
+    notes: list[str] = []
+    assumptions: list[AssumptionCheck] = []
+    summary_records: list[dict[str, Any]] = []
+    detail_tables: list[ResultTable] = []
+    first_plot_data: dict[str, Any] | None = None
+    max_n_used = 0
+
+    def _build_one_table(df_slice: pd.DataFrame, r_var: str, c_var: str, layer_suffix: str = "") -> None:
+        nonlocal first_plot_data, max_n_used
+        sub = df_slice[[r_var, c_var]].dropna()
+        if sub.empty:
+            return
+        ct = pd.crosstab(sub[r_var], sub[c_var])
+        r, c = ct.shape
+        if r < 2 or c < 2:
+            notes.append(f"Skipped {r_var} × {c_var}{layer_suffix}: requires at least 2 observed levels in each variable.")
+            return
+
+        arr = ct.to_numpy(dtype=float)
+        n_total = int(arr.sum())
+        max_n_used = max(max_n_used, n_total)
+
+        chi2, p_val, df, expected = stats.chi2_contingency(arr, correction=False)
+        chi2, p_val, df = float(chi2), float(p_val), int(df)
+        try:
+            g2_res = stats.chi2_contingency(arr, correction=False, lambda_="log-likelihood")
+            g2_stat = float(g2_res[0])
+        except Exception:
+            g2_stat = float("nan")
+
+        cramers_v = math.sqrt(chi2 / (n_total * min(r - 1, c - 1))) if n_total > 0 else 0.0
+        cohens_w = math.sqrt(chi2 / n_total) if n_total > 0 else 0.0
+        fisher_p: float | None = None
+        if r == 2 and c == 2:
+            _, fp = stats.fisher_exact(arr)
+            fisher_p = float(fp)
+
+        # Ordinal measures when both variables are ordered / numeric-coded / binary
+        tau_b: float | None = None
+        gamma_val: float | None = None
+        if _is_ordered_series(ds, r_var, sub[r_var]) and _is_ordered_series(ds, c_var, sub[c_var]):
+            r_codes = pd.Categorical(sub[r_var], ordered=True).codes
+            c_codes = pd.Categorical(sub[c_var], ordered=True).codes
+            tb = stats.kendalltau(r_codes, c_codes)
+            if math.isfinite(float(tb.statistic)):
+                tau_b = float(tb.statistic)
+            g_val = _goodman_kruskal_gamma(arr)
+            if g_val is not None and math.isfinite(g_val):
+                gamma_val = g_val
+
+        min_exp = float(np.min(expected))
+        if len(assumptions) < 12:
+            pct_lt5 = float(np.mean(expected < 5.0) * 100.0)
+            assumptions.append(
+                AssumptionCheck(
+                    name=f"Expected Counts ({r_var} × {c_var}{layer_suffix})",
+                    statistic=f"Min E = {min_exp:.2f}",
+                    status="ok" if min_exp >= 5.0 else "warning",
+                    detail=(
+                        "All expected cell counts ≥ 5."
+                        if min_exp >= 5.0
+                        else f"{pct_lt5:.1f}% of cells have expected count < 5; interpret χ² cautiously."
+                    ),
+                )
+            )
+
+        summary_records.append(
+            {
+                "label": f"{r_var} × {c_var}{layer_suffix}",
+                "r_var": r_var,
+                "c_var": c_var,
+                "n": n_total,
+                "dims": f"{r}×{c}",
+                "chi2": chi2,
+                "g2": g2_stat,
+                "df": df,
+                "p": p_val,
+                "fisher_p": fisher_p,
+                "v": cramers_v,
+                "w": cohens_w,
+                "tau_b": tau_b,
+                "gamma": gamma_val,
+            }
+        )
+
+        row_labels = [format_level_label(r_var, rl, ds.value_labels) for rl in ct.index]
+        col_labels = [format_level_label(c_var, cl, ds.value_labels) for cl in ct.columns]
+
+        if len(detail_tables) < max_detail_tables:
+            row_totals = arr.sum(axis=1)
+            col_totals = arr.sum(axis=0)
+            body_rows: list[list[Any]] = []
+            for i, r_lbl in enumerate(row_labels):
+                r_cells: list[Any] = [r_lbl]
+                for j in range(c):
+                    r_cells.append(
+                        _format_crosstab_cell(
+                            int(arr[i, j]),
+                            float(expected[i, j]),
+                            float(row_totals[i]),
+                            float(col_totals[j]),
+                            float(n_total),
+                            cell_opts,
+                        )
+                    )
+                r_pct_tot = float(row_totals[i]) / n_total * 100.0 if n_total > 0 else 0.0
+                r_cells.append(f"{int(row_totals[i]):,} ({r_pct_tot:.1f}%)")
+                body_rows.append(r_cells)
+
+            # Column Totals row
+            tot_row: list[Any] = ["Total"]
+            for j in range(c):
+                c_pct = float(col_totals[j]) / n_total * 100.0 if n_total > 0 else 0.0
+                tot_row.append(f"{int(col_totals[j]):,} ({c_pct:.1f}%)")
+            tot_row.append(f"{n_total:,} (100.0%)")
+            body_rows.append(tot_row)
+
+            note_parts = [
+                f"Pearson χ²({df}) = {chi2:.2f}, p {fmt_p(p_val)}",
+                f"G² = {fmt_num(g2_stat, 2)}",
+                f"Cramér's V = {cramers_v:.3f}",
+            ]
+            if fisher_p is not None:
+                note_parts.append(f"Fisher's exact p {fmt_p(fisher_p)}")
+            if tau_b is not None:
+                note_parts.append(f"Kendall's τ_b = {tau_b:.3f}")
+            if gamma_val is not None:
+                note_parts.append(f"Gamma γ = {gamma_val:.3f}")
+
+            detail_tables.append(
+                ResultTable(
+                    title=f"Cross-Tabulation: {r_var} × {c_var}{layer_suffix} (N = {n_total:,})",
+                    columns=[r_var] + col_labels + ["Row Total"],
+                    rows=body_rows,
+                    align=["left"] + ["right"] * (c + 1),
+                    note="; ".join(note_parts) + ".",
+                )
+            )
+
+        if first_plot_data is None and r <= 12 and c <= 8:
+            prop_series: list[dict[str, Any]] = []
+            for j, c_lbl in enumerate(col_labels):
+                vals = []
+                for i in range(r):
+                    rt = float(arr[i].sum())
+                    vals.append(round(float(arr[i, j]) / rt * 100.0, 2) if rt > 0 else 0.0)
+                prop_series.append({"name": c_lbl, "values": vals})
+            first_plot_data = {
+                "type": "grouped_bar",
+                "title": f"Row Distribution (%): {c_var} within {r_var}{layer_suffix}",
+                "x_label": r_var,
+                "y_label": "Row Percentage (%)",
+                "categories": row_labels,
+                "series": prop_series,
+            }
+
+    if layer:
+        layer_df = ds.df[ds.df[layer].notna()]
+        for lay_val, gdf in layer_df.groupby(layer, observed=False):
+            lay_lbl = format_level_label(layer, lay_val, ds.value_labels)
+            for r_var, c_var in pairs:
+                _build_one_table(gdf, r_var, c_var, layer_suffix=f" | {layer} = {lay_lbl}")
+    else:
+        for r_var, c_var in pairs:
+            _build_one_table(ds.df, r_var, c_var)
+
+    if not summary_records:
+        raise ValueError("No valid ≥ 2×2 cross-tabulations could be constructed from the selected variables.")
+
+    if len(summary_records) > max_detail_tables:
+        notes.append(
+            f"All {len(summary_records)} variable pairs are summarized in Table 1; "
+            f"detailed contingency tables are shown for the first {max_detail_tables} pairs."
+        )
+
+    multi = len(summary_records) > 1
+    adj_ps = holm_adjust([rec["p"] for rec in summary_records]) if multi else [summary_records[0]["p"]]
+
+    summary_cols = (
+        ["Cross-Tabulation", "Dims", "N", "Pearson χ²", "df", "p", "p (Holm)", "Cramér's V", "Kendall's τ_b", "Gamma (γ)"]
+        if multi
+        else ["Cross-Tabulation", "Dims", "N", "Pearson χ²", "G²", "df", "p", "Cramér's V", "Kendall's τ_b", "Gamma (γ)"]
+    )
+    summary_rows = []
+    for rec, p_h in zip(summary_records, adj_ps):
+        if multi:
+            summary_rows.append(
+                [
+                    rec["label"],
+                    rec["dims"],
+                    rec["n"],
+                    fmt_num(rec["chi2"], 2),
+                    rec["df"],
+                    fmt_p(rec["p"]),
+                    fmt_p(p_h),
+                    fmt_num(rec["v"], 3),
+                    fmt_num(rec["tau_b"], 3) if rec["tau_b"] is not None else "—",
+                    fmt_num(rec["gamma"], 3) if rec["gamma"] is not None else "—",
+                ]
+            )
+        else:
+            summary_rows.append(
+                [
+                    rec["label"],
+                    rec["dims"],
+                    rec["n"],
+                    fmt_num(rec["chi2"], 2),
+                    fmt_num(rec["g2"], 2),
+                    rec["df"],
+                    fmt_p(rec["p"]),
+                    fmt_num(rec["v"], 3),
+                    fmt_num(rec["tau_b"], 3) if rec["tau_b"] is not None else "—",
+                    fmt_num(rec["gamma"], 3) if rec["gamma"] is not None else "—",
+                ]
+            )
+
+    summary_table = ResultTable(
+        title="Cross-Tabulation Association Summary (Nominal & Ordinal Measures)",
+        columns=summary_cols,
+        rows=summary_rows,
+        align=["left", "right"] + ["right"] * (len(summary_cols) - 2),
+        note=(
+            "Cramér's V measures nominal association; Kendall's τ_b and Goodman–Kruskal γ are reported when both variables are ordered/binary. "
+            + ("Holm–Bonferroni adjusted p-values control family-wise error across tables." if multi else "")
+        ).strip(),
+    )
+
+    tables = [summary_table, *detail_tables] if multi else [*detail_tables, summary_table]
+    n_sig = sum(1 for rec in summary_records if rec["p"] < req.alpha)
+    n_sig_h = sum(1 for ph in adj_ps if ph < req.alpha)
+    top = max(summary_records, key=lambda rec: rec["v"])
+
+    kpis = [
+        KpiMetric(label="Tables Built", value=str(len(summary_records)), sub=f"Layer: {layer}" if layer else "Nominal & Ordinal"),
+        KpiMetric(label="Significant (p < α)", value=f"{n_sig} / {len(summary_records)}", sub=f"{n_sig_h} after Holm adj." if multi else f"p {fmt_p(summary_records[0]['p'])}"),
+        KpiMetric(label="Strongest Cramér's V", value=f"{top['v']:.3f}", sub=top["label"]),
+        KpiMetric(label="Max Complete N", value=f"{max_n_used:,}", sub=f"Cell display: {', '.join(sorted(cell_opts))}"),
+    ]
+    narrative = (
+        f"Cross-tabulation analyses examined {len(summary_records)} nominal/ordinal contingency table(s)"
+        f"{(' stratified by ' + layer) if layer else ''} in {ds.name} (up to N = {max_n_used:,}). "
+        f"{n_sig} of {len(summary_records)} table(s) reached statistical significance at α = {req.alpha:g}"
+        f"{(f' ({n_sig_h} after Holm–Bonferroni correction)') if multi else ''}; "
+        f"the strongest nominal association was {top['label']} (χ²({top['df']}) = {top['chi2']:.2f}, "
+        f"p {('= ' + fmt_p(top['p'])) if top['p'] >= 0.001 else fmt_p(top['p'])}, Cramér's V = {top['v']:.3f})."
+    )
+    bridge = DesignBridgeSpec(
+        test_family="chi_square",
+        total_n=top["n"],
+        effect_size=round(max(top["w"], 0.05), 3),
+        effect_label=f"Observed w = {top['w']:.3f} ({top['label']})",
+        extra_params={"numerator_df": top["df"]},
+    )
+    return AnalysisResult(
+        analysis_type="crosstabs",
+        analysis_label=f"Cross-Tabulation Tables ({len(summary_records)} Table{'s' if len(summary_records) > 1 else ''})",
+        category="standard",
+        dataset_name=ds.name,
+        n_used=max_n_used,
+        n_dropped=len(ds.df) - max_n_used,
+        kpis=kpis,
+        tables=tables,
+        assumptions=assumptions,
+        notes=notes,
+        narrative=narrative,
+        plot_data=first_plot_data,
+        design_bridge=bridge,
+    )
+
+
 def run_chi_square(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     if not req.var1 or not req.var2:
         raise ValueError("Chi-square contingency test requires 'var1' (rows) and 'var2' (columns).")

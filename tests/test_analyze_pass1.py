@@ -326,3 +326,63 @@ def test_multi_input_completeness_across_models():
         assert "Control" in res_d["tables"][0]["title"] and "Drug_High" in res_d["tables"][0]["title"]
         assert res_d["n_used"] == 100  # 50 Control + 50 Drug_High (excluding 50 Drug_Low)
 
+
+def test_crosstabs_nominal_and_ordinal_modes():
+    """Verify Crosstabs Row×Col matrix, all-pairs mode, 3-way layers, ordinal measures, and SVG plot."""
+    clin = _load_sample("clinical_trial")
+
+    # 1. Row × Column matrix (2 rows × 2 cols = 4 tables + 1 Master Summary = 5 tables)
+    r_mat = client.post(
+        "/api/analyze/run",
+        json={
+            "dataset_id": clin,
+            "analysis_type": "crosstabs",
+            "row_vars": ["treatment", "site"],
+            "col_vars": ["remission", "improvement_ordinal"],
+            "crosstab_cells": ["row_pct", "expected", "std_resid"],
+        },
+    )
+    assert r_mat.status_code == 200, r_mat.text
+    res_m = r_mat.json()["result"]
+    assert len(res_m["tables"]) == 5  # Master summary + 4 contingency tables
+    assert len(res_m["tables"][0]["rows"]) == 4
+    assert "p (Holm)" in res_m["tables"][0]["columns"]
+    assert "Gamma (γ)" in res_m["tables"][0]["columns"]
+
+    # 2. All-pairs mode (only row_vars given: 4 nominal/ordinal vars -> C(4,2) = 6 pairs)
+    r_all = client.post(
+        "/api/analyze/run",
+        json={
+            "dataset_id": clin,
+            "analysis_type": "crosstabs",
+            "row_vars": ["treatment", "site", "remission", "improvement_ordinal"],
+            "col_vars": [],
+            "crosstab_cells": ["row_pct", "col_pct"],
+        },
+    )
+    assert r_all.status_code == 200, r_all.text
+    res_a = r_all.json()["result"]
+    assert len(res_a["tables"][0]["rows"]) == 6
+    # Ordinal × binary pair (remission × improvement_ordinal) must report numeric Kendall's tau_b & Gamma
+    ord_row = next(row for row in res_a["tables"][0]["rows"] if "remission" in row[0] and "improvement_ordinal" in row[0])
+    assert ord_row[8] != "—"  # Kendall's tau_b
+    assert ord_row[9] != "—"  # Goodman-Kruskal Gamma
+
+    # 3. 3-way Layer stratification (treatment × remission stratified by site = 2 strata tables + summary)
+    layer_payload = {
+        "dataset_id": clin,
+        "analysis_type": "crosstabs",
+        "row_vars": ["treatment"],
+        "col_vars": ["remission"],
+        "layer_var": "site",
+        "crosstab_cells": ["row_pct"],
+    }
+    r_lay = client.post("/api/analyze/run", json=layer_payload)
+    assert r_lay.status_code == 200, r_lay.text
+    res_l = r_lay.json()["result"]
+    assert len(res_l["tables"][0]["rows"]) == 2  # Rural + Urban layers
+    svg = client.post("/api/review/analysis-plot?format=svg", json=layer_payload)
+    assert svg.status_code == 200
+    assert "<svg" in svg.text
+
+
