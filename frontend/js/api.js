@@ -68,6 +68,29 @@ export async function convertEffectSize(payload) {
   return handleJson(resp);
 }
 
+export async function generateStudyDesign(payload) {
+  const resp = await fetch("/api/design/study-design", {
+    method: "POST",
+    headers: sessionHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  return handleJson(resp);
+}
+
+export async function downloadStudyDesign(payload, fmt = "csv") {
+  const resp = await fetch(`/api/design/study-design/export?format=${encodeURIComponent(fmt)}`, {
+    method: "POST",
+    headers: sessionHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) {
+    const data = await resp.json().catch(() => ({}));
+    throw new Error(data.detail || `Allocation export failed (${resp.status})`);
+  }
+  const blob = await resp.blob();
+  triggerDownload(blob, `dar_allocation_${payload.design_type || "design"}_seed${payload.seed ?? 0}.${fmt}`);
+}
+
 export async function fetchAnalyzeStatus() {
   const resp = await fetch("/api/analyze/status", { headers: sessionHeaders() });
   return handleJson(resp);

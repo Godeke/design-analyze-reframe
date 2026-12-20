@@ -12,6 +12,7 @@ import {
 } from "./api.js";
 import { initAnalyzeWorkbench } from "./views/analyze.js";
 import { initPowerWorkbench } from "./views/power.js";
+import { initStudyDesignWorkbench } from "./views/study_design.js";
 
 const STORAGE_KEY = "dar_pinned_bundle_v1";
 
@@ -276,6 +277,28 @@ function setupPillarTabs() {
   switchPillarFn = activate;
 }
 
+function setupDesignSubtabs() {
+  const btns = document.querySelectorAll(".design-subtab");
+  const powerView = document.getElementById("design-sub-power");
+  const blockingView = document.getElementById("design-sub-blocking");
+  if (!btns.length || !powerView || !blockingView) return () => {};
+
+  function activateSub(sub) {
+    btns.forEach((b) => {
+      const active = b.dataset.designSub === sub;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    powerView.classList.toggle("hidden", sub !== "power");
+    blockingView.classList.toggle("hidden", sub !== "blocking");
+  }
+
+  btns.forEach((btn) => {
+    btn.addEventListener("click", () => activateSub(btn.dataset.designSub));
+  });
+  return activateSub;
+}
+
 async function safeRun(action, errorBoxId = "review-bundle-error") {
   const box = document.getElementById(errorBoxId);
   if (box) box.classList.add("hidden");
@@ -291,6 +314,7 @@ async function safeRun(action, errorBoxId = "review-bundle-error") {
 
 async function bootstrap() {
   setupPillarTabs();
+  const switchDesignSubFn = setupDesignSubtabs();
   loadPinnedFromStorage();
   renderPinnedBundleList();
 
@@ -437,12 +461,17 @@ async function bootstrap() {
     }
   );
 
+  await initStudyDesignWorkbench((pinnedEntry) => {
+    addPinnedItem(pinnedEntry);
+  });
+
   await initAnalyzeWorkbench({
     onResultUpdated(payload, bundle) {
       latestAnalyze = { payload, bundle };
     },
     onSendToDesign(bridgeSpec, mode) {
       powerApi.applyBridgeSpec(bridgeSpec, mode);
+      switchDesignSubFn("power");
       if (switchPillarFn) switchPillarFn("design");
     },
     onPinToReview(pinnedEntry) {

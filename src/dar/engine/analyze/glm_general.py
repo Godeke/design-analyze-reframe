@@ -262,14 +262,15 @@ def run_ols(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
 
 
 def run_anova_ancova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
-    factors = list(req.categorical_predictors)
+    factors = list(dict.fromkeys(req.categorical_predictors))
     if req.group_var and req.group_var not in factors:
         factors.insert(0, req.group_var)
-    covariates = [c for c in req.covariates if c not in factors]
+    blocking = [b for b in dict.fromkeys(req.blocking_factors) if b not in factors and b != req.outcome]
+    covariates = [c for c in dict.fromkeys(req.covariates) if c not in factors and c not in blocking and c != req.outcome]
     if not req.outcome or not factors:
         raise ValueError("ANOVA / ANCOVA requires 'outcome' and at least one grouping factor.")
 
-    all_preds = factors + covariates
+    all_preds = factors + blocking + covariates
     cols = list(dict.fromkeys([req.outcome, *all_preds]))
     require_columns(ds.df, cols)
 
@@ -282,17 +283,28 @@ def run_anova_ancova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     if n_used < 4:
         raise ValueError("Insufficient complete observations for ANOVA/ANCOVA.")
 
-    # Use Sum contrasts for exact SPSS Type III sums of squares!
+    # Use Sum contrasts for exact SPSS Type III sums of squares.
+    # Blocking factors are ALWAYS entered additively (never crossed into interactions)
+    # to prevent 0-df saturation on RCBD / Latin Square designs (Reynolds, 2026).
     factor_terms = [f"C({q(f)}, Sum)" for f in factors]
     if req.include_interactions and len(factor_terms) >= 2:
         factor_rhs = " * ".join(factor_terms)
     else:
         factor_rhs = " + ".join(factor_terms)
-    cov_rhs = " + ".join(q(c) for c in covariates)
-    rhs = f"{factor_rhs} + {cov_rhs}" if cov_rhs else factor_rhs
+    rhs_parts = [factor_rhs]
+    if blocking:
+        rhs_parts.append(" + ".join(f"C({q(b)}, Sum)" for b in blocking))
+    if covariates:
+        rhs_parts.append(" + ".join(q(c) for c in covariates))
+    rhs = " + ".join(rhs_parts)
     formula = f"{q(req.outcome)} ~ {rhs}"
 
     fit = smf.ols(formula, data=sub).fit()
+    if float(fit.df_resid) < 1.0:
+        raise ValueError(
+            "Model has 0 residual degrees of freedom (saturated design). "
+            "Disable factor interactions, assign nuisance controls to Blocking Factor(s) (additive), or collect additional replicates."
+        )
     aov = anova_lm(fit, typ=req.ss_type)
 
     ss_resid = float(aov.loc["Residual", "sum_sq"])
@@ -300,17 +312,25 @@ def run_anova_ancova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     ms_resid = ss_resid / df_resid if df_resid > 0 else float("nan")
     ss_total = float(aov["sum_sq"].drop(index=["Intercept"], errors="ignore").sum())
 
+    blocking_set = set(blocking)
     aov_rows: list[list[Any]] = []
+    primary_found = False
     primary_eta2 = 0.0
     primary_f = float("nan")
     primary_p = float("nan")
     primary_df1 = 1
     primary_term_name = factors[0]
 
+    ss_blk = 0.0
+    df_blk = 0.0
+    df_trt = 0.0
+
     for term, row in aov.iterrows():
         t_str = str(term)
         if t_str == "Intercept":
             continue
+        cleaned = clean_term_name(t_str)
+        is_block_row = cleaned in blocking_set
         ss = float(row["sum_sq"])
         df = float(row["df"])
         ms = ss / df if df > 0 else float("nan")
@@ -319,20 +339,27 @@ def run_anova_ancova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         if t_str == "Residual":
             eta_p2_str, omega2_str = "—", "—"
         else:
+            if is_block_row:
+                ss_blk += ss
+                df_blk += df
+            else:
+                df_trt += df
             eta_p2 = ss / (ss + ss_resid) if (ss + ss_resid) > 0 else 0.0
             omega2 = max(0.0, (ss - df * ms_resid) / (ss_total + ms_resid)) if (ss_total + ms_resid) > 0 else 0.0
             eta_p2_str = fmt_num(eta_p2, 3)
             omega2_str = fmt_num(omega2, 3)
-            if primary_eta2 == 0.0 and factors[0] in t_str:
+            if not primary_found and not is_block_row and (cleaned == factors[0] or factors[0] in t_str):
+                primary_found = True
                 primary_eta2 = eta_p2
                 primary_f = f_val if f_val is not None else float("nan")
                 primary_p = p_val if p_val is not None else float("nan")
                 primary_df1 = int(df)
-                primary_term_name = clean_term_name(t_str)
+                primary_term_name = cleaned
 
+        display_source = f"{cleaned} [Block]" if is_block_row else cleaned
         aov_rows.append(
             [
-                clean_term_name(t_str),
+                display_source,
                 fmt_num(ss, 2),
                 int(df),
                 fmt_num(ms, 2),
@@ -343,21 +370,65 @@ def run_anova_ancova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
             ]
         )
 
+    block_note = (
+        f" Blocking factor(s) ({', '.join(blocking)}) entered additively without interaction terms."
+        if blocking
+        else ""
+    )
     tables: list[ResultTable] = [
         ResultTable(
-            title=f"{'ANCOVA' if covariates else 'ANOVA'} Summary Table (Type {req.ss_type} Sums of Squares)",
+            title=f"{'Blocked ' if blocking else ''}{'ANCOVA' if covariates else 'ANOVA'} Summary Table (Type {req.ss_type} Sums of Squares)",
             columns=["Source", "SS", "df", "MS", "F", "p", "Partial η²", "ω²"],
             rows=aov_rows,
             align=["left"] + ["right"] * 7,
-            note=f"Type {req.ss_type} sums of squares with sum-to-zero contrasts (matching SPSS GLM defaults). R² = {fit.rsquared:.3f}, Adj. R² = {fit.rsquared_adj:.3f}.",
+            note=f"Type {req.ss_type} sums of squares with sum-to-zero contrasts (matching SPSS GLM defaults).{block_note} R² = {fit.rsquared:.3f}, Adj. R² = {fit.rsquared_adj:.3f}.",
         )
     ]
+
+    # Empirical Blocking Relative Efficiency (Cochran & Cox / Fisher df-adjusted RE vs. unblocked CRD)
+    re_raw: float | None = None
+    re_fisher: float | None = None
+    re_savings_note = ""
+    if blocking and df_blk > 0 and df_resid > 0 and math.isfinite(ms_resid) and ms_resid > 0:
+        ms_blk = ss_blk / df_blk
+        denom_crd = df_blk + df_trt + df_resid
+        ms_crd_est = (ss_blk + (df_trt + df_resid) * ms_resid) / denom_crd
+        re_raw = ms_crd_est / ms_resid
+        df_crd = df_blk + df_resid
+        fisher_adj = ((df_resid + 1.0) * (df_crd + 3.0)) / ((df_resid + 3.0) * (df_crd + 1.0))
+        re_fisher = re_raw * fisher_adj
+        if re_fisher >= 1.0:
+            pct_saved = (1.0 - 1.0 / re_fisher) * 100.0
+            re_savings_note = f"{pct_saved:.1f}% fewer experimental units needed than an unblocked CRD"
+        else:
+            pct_loss = (1.0 / max(re_fisher, 1e-6) - 1.0) * 100.0
+            re_savings_note = f"{pct_loss:.1f}% efficiency penalty vs. CRD (minimal block variance relative to df cost)"
+        tables.append(
+            ResultTable(
+                title="Blocking Efficiency Summary (Relative Efficiency vs. Unblocked CRD)",
+                columns=["Metric", "Estimate"],
+                rows=[
+                    ["Additive Blocking Factor(s)", ", ".join(blocking)],
+                    ["Block Sums of Squares (SS / df / MS)", f"{ss_blk:.2f} / {int(df_blk)} / {ms_blk:.2f}"],
+                    ["Blocked Residual Error (MS_error / df_error)", f"{ms_resid:.2f} (df = {int(df_resid)})"],
+                    ["Estimated Unblocked CRD Error (MS_CRD / df_CRD)", f"{ms_crd_est:.2f} (df = {int(df_crd)})"],
+                    ["Unadjusted Relative Efficiency (RE_raw)", f"{re_raw:.3f}×"],
+                    ["Fisher df-Adjusted Relative Efficiency (RE)", f"{re_fisher:.3f}×"],
+                    ["Effective Sample-Size Impact", re_savings_note],
+                ],
+                align=["left", "right"],
+                note=(
+                    "Cochran & Cox / Fisher df-adjusted Relative Efficiency compares this blocked design against a hypothetical unblocked CRD. "
+                    "RE > 1.0 indicates blocking reduced error variance enough to outweigh the loss of residual df (Reynolds, 2026)."
+                ),
+            )
+        )
 
     # Group means / Covariate-adjusted EMMs, post-hoc comparisons, and plot panels across ALL selected grouping factors
     factor_panels: list[dict[str, Any]] = []
     if covariates:
         # Compute exact covariate-adjusted Estimated Marginal Means (EMMs) evaluated at grand means of covariates
-        # and equal weights across all other factor levels (matching SPSS UNIANOVA / R emmeans).
+        # and equal weights across all other factor & blocking levels (matching SPSS UNIANOVA / R emmeans).
         import patsy
 
         design_info = patsy.dmatrix(f"1 + {rhs}", data=sub, return_type="dataframe").design_info
@@ -365,15 +436,32 @@ def run_anova_ancova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         cov_b = fit.cov_params().to_numpy(dtype=float)
         beta = fit.params.to_numpy(dtype=float)
         t_crit = float(stats.t.ppf(1.0 - req.alpha / 2.0, max(df_resid, 1.0)))
-        factor_levels = {f: sorted(sub[f].unique().tolist(), key=lambda x: str(x)) for f in factors}
+        all_cat = factors + blocking
+        factor_levels = {f: sorted(sub[f].unique().tolist(), key=lambda x: str(x)) for f in all_cat}
 
         for fac in factors:
             other_factors = [f for f in factors if f != fac]
-            other_combos = (
-                list(itertools.product(*[factor_levels[of] for of in other_factors]))
-                if other_factors
-                else [()]
-            )
+            # Blocking factors are strictly additive; include them in the grid when small, else average marginally
+            grid_extra = list(other_factors) + list(blocking)
+            combo_count = 1
+            for gf in grid_extra:
+                combo_count *= max(1, len(factor_levels[gf]))
+            if combo_count <= 2000:
+                other_combos = (
+                    list(itertools.product(*[factor_levels[of] for of in grid_extra]))
+                    if grid_extra
+                    else [()]
+                )
+                grid_cols = grid_extra
+            else:
+                # Fall back to exact factor combos + first block level, then average additive block levels separately
+                other_combos = (
+                    list(itertools.product(*[factor_levels[of] for of in other_factors]))
+                    if other_factors
+                    else [()]
+                )
+                grid_cols = other_factors
+
             emm_rows: list[list[Any]] = []
             fac_groups: list[dict[str, Any]] = []
             emm_vecs: list[tuple[str, np.ndarray, float]] = []
@@ -382,12 +470,21 @@ def run_anova_ancova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
                 grid_rows = []
                 for combo in other_combos:
                     row_d: dict[str, Any] = {fac: lv, **cov_means}
-                    for of, ov in zip(other_factors, combo):
+                    for of, ov in zip(grid_cols, combo):
                         row_d[of] = ov
+                    for bf in blocking:
+                        if bf not in row_d:
+                            row_d[bf] = factor_levels[bf][0]
                     grid_rows.append(row_d)
                 grid_df = pd.DataFrame(grid_rows)
                 X_grid = np.asarray(patsy.build_design_matrices([design_info], grid_df)[0], dtype=float)
                 c_vec = np.mean(X_grid, axis=0)
+                if combo_count > 2000 and blocking:
+                    # Zero out Sum-coded additive blocking columns (exact marginal average across all block levels)
+                    col_names = list(design_info.column_names)
+                    for idx, cname in enumerate(col_names):
+                        if any(f'Q("{bf}")' in cname for bf in blocking):
+                            c_vec[idx] = 0.0
                 est = float(c_vec @ beta)
                 se = float(math.sqrt(max(float(c_vec @ cov_b @ c_vec), 0.0)))
                 lo, hi = est - t_crit * se, est + t_crit * se
@@ -506,27 +603,67 @@ def run_anova_ancova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     ]
 
     cohens_f = math.sqrt(primary_eta2 / max(1.0 - primary_eta2, 1e-6))
-    label = "ANCOVA" if covariates else ("Factorial ANOVA" if len(factors) > 1 else "One-Way ANOVA")
+    if blocking:
+        if covariates:
+            label = "Blocked ANCOVA"
+        elif len(factors) > 1:
+            label = "Blocked Factorial ANOVA"
+        else:
+            label = "Randomized Complete Block ANOVA (RCBD)"
+    else:
+        label = "ANCOVA" if covariates else ("Factorial ANOVA" if len(factors) > 1 else "One-Way ANOVA")
+
     kpis = [
         KpiMetric(label=f"F ({primary_term_name})", value=f"{primary_f:.2f}", sub=f"df = ({primary_df1}, {int(df_resid)})"),
         KpiMetric(label="p-value", value=fmt_p(primary_p), sub=f"Type {req.ss_type} SS"),
         KpiMetric(label="Partial η²", value=f"{primary_eta2:.3f}", sub=f"Cohen's f = {cohens_f:.3f}"),
-        KpiMetric(label="Model R²", value=f"{fit.rsquared:.3f}", sub=f"N = {n_used} · Post-hoc: {req.posthoc}"),
     ]
+    if re_fisher is not None:
+        kpis.append(
+            KpiMetric(
+                label="Blocking RE",
+                value=f"{re_fisher:.2f}×",
+                sub=f"vs. CRD · Model R² = {fit.rsquared:.3f}",
+            )
+        )
+    else:
+        kpis.append(
+            KpiMetric(label="Model R²", value=f"{fit.rsquared:.3f}", sub=f"N = {n_used} · Post-hoc: {req.posthoc}")
+        )
+
+    re_sentence = (
+        f" Blocking on {', '.join(blocking)} yielded a Fisher df-adjusted Relative Efficiency of RE = {re_fisher:.2f}× "
+        f"compared to an unblocked CRD ({re_savings_note})."
+        if re_fisher is not None
+        else ""
+    )
     narrative = (
         f"A {label} (Type {req.ss_type} sums of squares) tested the effect of {', '.join(factors)}"
+        f"{(' with additive blocking factor(s) ' + ', '.join(blocking)) if blocking else ''}"
         f"{(' controlling for ' + ', '.join(covariates)) if covariates else ''} on {req.outcome} (N = {n_used}). "
         f"The main effect of {primary_term_name} was F({primary_df1}, {int(df_resid)}) = {primary_f:.2f}, "
         f"p {('= ' + fmt_p(primary_p)) if primary_p >= 0.001 else fmt_p(primary_p)}, partial η² = {primary_eta2:.3f} (Cohen's f = {cohens_f:.3f})."
+        f"{re_sentence}"
     )
-    is_one_way = len(factors) == 1 and not covariates
-    bridge = DesignBridgeSpec(
-        test_family="anova_one_way" if is_one_way else "anova_factorial",
-        total_n=n_used,
-        effect_size=round(min(max(cohens_f, 0.05), 3.0), 3),
-        effect_label=f"Observed f = {cohens_f:.3f} (η²_p = {primary_eta2:.3f})",
-        extra_params={"num_groups": max(2, len(cell_arrays)), "numerator_df": primary_df1},
-    )
+    is_one_way = len(factors) == 1 and not covariates and not blocking
+    is_rcbd = len(factors) == 1 and len(blocking) == 1 and not covariates
+    if is_rcbd:
+        obs_rho = round(min(max(1.0 - 1.0 / max(re_raw or 1.0, 1.0), 0.05), 0.90), 2)
+        bridge = DesignBridgeSpec(
+            test_family="anova_rcbd",
+            total_n=n_used,
+            effect_size=round(min(max(cohens_f, 0.05), 3.0), 3),
+            effect_label=f"Observed f = {cohens_f:.3f} (RE = {re_fisher:.2f}×)" if re_fisher else f"Observed f = {cohens_f:.3f}",
+            extra_params={"num_groups": max(2, len(cell_arrays)), "corr_among_measures": obs_rho},
+        )
+    else:
+        bridge = DesignBridgeSpec(
+            test_family="anova_one_way" if is_one_way else "anova_factorial",
+            total_n=n_used,
+            effect_size=round(min(max(cohens_f, 0.05), 3.0), 3),
+            effect_label=f"Observed f = {cohens_f:.3f} (η²_p = {primary_eta2:.3f})",
+            extra_params={"num_groups": max(2, len(cell_arrays)), "numerator_df": primary_df1},
+        )
     if len(factor_panels) == 1:
         plot_data: dict[str, Any] = {
             "type": "group_means",

@@ -15,6 +15,7 @@ const DEFAULT_CONVERSION_FOR_FAMILY = {
   t_paired: "means_paired",
   t_one_sample: "means_one_sample",
   anova_one_way: "eta_sq_to_f",
+  anova_rcbd: "eta_sq_to_f",
   anova_factorial: "eta_sq_to_f",
   anova_rm_within: "eta_sq_to_f",
   regression_linear: "r_sq_to_f_sq",
@@ -100,6 +101,7 @@ export async function initPowerWorkbench(onResultUpdated, onPinToReview = null) 
   const subpanels = {
     allocation: document.getElementById("params-allocation"),
     anovaOneWay: document.getElementById("params-anova-one-way"),
+    anovaRcbd: document.getElementById("params-anova-rcbd"),
     anovaFactorial: document.getElementById("params-anova-factorial"),
     anovaRm: document.getElementById("params-anova-rm"),
     regression: document.getElementById("params-regression"),
@@ -146,6 +148,8 @@ export async function initPowerWorkbench(onResultUpdated, onPinToReview = null) 
       subpanels.allocation.classList.remove("hidden");
     } else if (famId === "anova_one_way") {
       subpanels.anovaOneWay.classList.remove("hidden");
+    } else if (famId === "anova_rcbd") {
+      subpanels.anovaRcbd.classList.remove("hidden");
     } else if (famId === "anova_factorial") {
       subpanels.anovaFactorial.classList.remove("hidden");
     } else if (famId === "anova_rm_within") {
@@ -183,6 +187,9 @@ export async function initPowerWorkbench(onResultUpdated, onPinToReview = null) 
       payload.allocation_ratio = parseFloat(document.getElementById("allocation_ratio").value);
     } else if (famId === "anova_one_way") {
       payload.num_groups = parseInt(document.getElementById("anova_groups").value, 10);
+    } else if (famId === "anova_rcbd") {
+      payload.num_groups = parseInt(document.getElementById("rcbd_groups").value, 10);
+      payload.corr_among_measures = parseFloat(document.getElementById("rcbd_rho").value);
     } else if (famId === "anova_factorial") {
       payload.numerator_df = parseInt(document.getElementById("fact_df1").value, 10);
       payload.num_groups = parseInt(document.getElementById("fact_cells").value, 10);
@@ -569,14 +576,16 @@ export async function initPowerWorkbench(onResultUpdated, onPinToReview = null) 
       if (ex.allocation_ratio !== undefined) document.getElementById("allocation_ratio").value = ex.allocation_ratio;
       if (ex.num_groups !== undefined) {
         if (spec.test_family === "anova_one_way") document.getElementById("anova_groups").value = ex.num_groups;
+        if (spec.test_family === "anova_rcbd") document.getElementById("rcbd_groups").value = ex.num_groups;
         if (spec.test_family === "anova_factorial") document.getElementById("fact_cells").value = ex.num_groups;
         if (spec.test_family === "anova_rm_within") document.getElementById("rm_groups").value = ex.num_groups;
       }
       if (ex.num_measurements !== undefined && spec.test_family === "anova_rm_within") {
         document.getElementById("rm_measurements").value = ex.num_measurements;
       }
-      if (ex.corr_among_measures !== undefined && spec.test_family === "anova_rm_within") {
-        document.getElementById("corr_among_measures").value = ex.corr_among_measures;
+      if (ex.corr_among_measures !== undefined) {
+        if (spec.test_family === "anova_rm_within") document.getElementById("corr_among_measures").value = ex.corr_among_measures;
+        if (spec.test_family === "anova_rcbd") document.getElementById("rcbd_rho").value = ex.corr_among_measures;
       }
       if (ex.nonsphericity_eps !== undefined && spec.test_family === "anova_rm_within") {
         document.getElementById("nonsphericity_eps").value = ex.nonsphericity_eps;

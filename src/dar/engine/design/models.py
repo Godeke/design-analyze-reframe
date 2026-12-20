@@ -17,6 +17,7 @@ class TestFamily(str, Enum):
     T_PAIRED = "t_paired"
     T_ONE_SAMPLE = "t_one_sample"
     ANOVA_ONE_WAY = "anova_one_way"
+    ANOVA_RCBD = "anova_rcbd"
     ANOVA_FACTORIAL = "anova_factorial"
     ANOVA_RM_WITHIN = "anova_rm_within"
     CORRELATION_PEARSON = "correlation_pearson"
@@ -156,8 +157,8 @@ class PowerRequest(BaseModel):
             if not (0.0 < self.effect_size < 1.0):
                 raise ValueError("Correlation effect_size must be strictly between 0 and 1.")
 
-        if self.test_family == TestFamily.ANOVA_ONE_WAY and self.num_groups < 2:
-            raise ValueError("One-way ANOVA requires at least 2 groups.")
+        if self.test_family in (TestFamily.ANOVA_ONE_WAY, TestFamily.ANOVA_RCBD) and self.num_groups < 2:
+            raise ValueError("ANOVA requires at least 2 treatment groups.")
 
         if self.test_family == TestFamily.ANOVA_FACTORIAL and self.num_groups < 2:
             raise ValueError("Factorial ANOVA requires at least 2 total cells/groups.")

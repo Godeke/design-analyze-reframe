@@ -122,6 +122,50 @@ class TestGPowerAndRParity:
         assert res4.total_n == 180
         assert res4.group_sizes == [45, 45, 45, 45]
 
+    def test_rcbd_blocked_anova_power_and_relative_efficiency(self):
+        # Blocking absorbing 40% of CRD error variance must require strictly fewer total units than unblocked CRD
+        crd = run_power_analysis(
+            PowerRequest(
+                test_family=TestFamily.ANOVA_ONE_WAY,
+                effect_size=0.25,
+                target_power=0.80,
+                num_groups=3,
+                include_curve=False,
+                include_sensitivity_table=False,
+            )
+        )
+        rcbd = run_power_analysis(
+            PowerRequest(
+                test_family=TestFamily.ANOVA_RCBD,
+                effect_size=0.25,
+                target_power=0.80,
+                num_groups=3,
+                corr_among_measures=0.40,
+                include_curve=False,
+                include_sensitivity_table=False,
+            )
+        )
+        assert rcbd.total_n < crd.total_n
+        assert rcbd.total_n % 3 == 0
+        assert rcbd.achieved_power >= 0.80
+        assert rcbd.parameters_used["expected_relative_efficiency"] > 1.5
+        assert any("Relative Efficiency" in note for note in rcbd.notes)
+
+        # When rho_block = 0, blocking pays a small df penalty -> RE <= 1.0 and N_rcbd >= N_crd
+        rcbd_zero = run_power_analysis(
+            PowerRequest(
+                test_family=TestFamily.ANOVA_RCBD,
+                effect_size=0.25,
+                target_power=0.80,
+                num_groups=3,
+                corr_among_measures=0.0,
+                include_curve=False,
+                include_sensitivity_table=False,
+            )
+        )
+        assert rcbd_zero.total_n >= crd.total_n
+        assert rcbd_zero.parameters_used["expected_relative_efficiency"] <= 1.0
+
     def test_factorial_anova_2x2_interaction(self):
         # G*Power 3.1: Fixed effects special, f=0.25, alpha=0.05, power=0.80, df1=1, k=4 -> N=128
         res = run_power_analysis(
@@ -303,6 +347,7 @@ class TestGPowerAndRParity:
         (TestFamily.T_PAIRED, 0.40),
         (TestFamily.T_ONE_SAMPLE, 0.45),
         (TestFamily.ANOVA_ONE_WAY, 0.25),
+        (TestFamily.ANOVA_RCBD, 0.25),
         (TestFamily.ANOVA_FACTORIAL, 0.25),
         (TestFamily.ANOVA_RM_WITHIN, 0.25),
         (TestFamily.CORRELATION_PEARSON, 0.30),
@@ -400,6 +445,7 @@ def test_effect_size_converters():
         (TestFamily.T_PAIRED, 0.20),
         (TestFamily.T_ONE_SAMPLE, 0.20),
         (TestFamily.ANOVA_ONE_WAY, 0.10),
+        (TestFamily.ANOVA_RCBD, 0.10),
         (TestFamily.ANOVA_FACTORIAL, 0.10),
         (TestFamily.ANOVA_RM_WITHIN, 0.10),
         (TestFamily.CORRELATION_PEARSON, 0.10),

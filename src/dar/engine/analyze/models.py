@@ -100,6 +100,7 @@ class AnalyzeRequest(BaseModel):
     group_level_2: str | None = None
     predictors: list[str] = Field(default_factory=list)
     categorical_predictors: list[str] = Field(default_factory=list)
+    blocking_factors: list[str] = Field(default_factory=list)
     covariates: list[str] = Field(default_factory=list)
     var1: str | None = None
     var2: str | None = None

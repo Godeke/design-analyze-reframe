@@ -66,6 +66,13 @@ FAMILY_META: dict[TestFamily, FamilyMeta] = {
         supports_tails=False,
         benchmarks={"Small": 0.10, "Medium": 0.25, "Large": 0.40},
     ),
+    TestFamily.ANOVA_RCBD: FamilyMeta(
+        label="Randomized Complete Block ANOVA (RCBD)",
+        metric_name="Cohen's f (unblocked)",
+        symbol="f",
+        supports_tails=False,
+        benchmarks={"Small": 0.10, "Medium": 0.25, "Large": 0.40},
+    ),
     TestFamily.ANOVA_FACTORIAL: FamilyMeta(
         label="Factorial ANOVA (Main Effects & Interactions)",
         metric_name="Cohen's f",
@@ -151,7 +158,7 @@ def _n_from_unit(req: PowerRequest, unit: int) -> tuple[int, list[int] | None]:
         n1 = max(2, unit)
         n2 = max(2, round(req.allocation_ratio * n1))
         return n1 + n2, [n1, n2]
-    if fam == TestFamily.ANOVA_ONE_WAY:
+    if fam in (TestFamily.ANOVA_ONE_WAY, TestFamily.ANOVA_RCBD):
         per_group = max(2, unit)
         return per_group * req.num_groups, [per_group] * req.num_groups
     if fam == TestFamily.ANOVA_RM_WITHIN and req.num_groups > 1:
@@ -163,7 +170,7 @@ def _n_from_unit(req: PowerRequest, unit: int) -> tuple[int, list[int] | None]:
 def _min_unit(req: PowerRequest) -> int:
     """Minimum valid integer unit for binary search."""
     fam = req.test_family
-    if fam in (TestFamily.T_INDEPENDENT, TestFamily.PROPORTIONS_TWO, TestFamily.ANOVA_ONE_WAY):
+    if fam in (TestFamily.T_INDEPENDENT, TestFamily.PROPORTIONS_TWO, TestFamily.ANOVA_ONE_WAY, TestFamily.ANOVA_RCBD):
         return 2
     if fam == TestFamily.ANOVA_RM_WITHIN:
         return 2
@@ -285,6 +292,29 @@ def evaluate_power(
             power=min(max(pwr, 0.0), 1.0),
             total_n=total_n,
             group_sizes=group_sizes,
+            df_label=f"df = ({int(df1)}, {int(df2)})",
+            df_values=[df1, df2],
+            critical_value=crit,
+            critical_value_symbol="F",
+            ncp=ncp,
+        )
+
+    if fam == TestFamily.ANOVA_RCBD:
+        t_groups = req.num_groups
+        rho = req.corr_among_measures  # Block variance share / intra-block correlation
+        blocks = max(2, total_n // t_groups)
+        actual_n = blocks * t_groups
+        df1 = float(t_groups - 1)
+        df2 = float((blocks - 1) * (t_groups - 1))
+        if df2 < 1:
+            raise ValueError(f"RCBD requires at least 2 complete blocks ({2 * t_groups} total units).")
+        ncp = ((effect_size**2) / max(1.0 - rho, 1e-6)) * actual_n
+        crit = float(stats.f.ppf(1.0 - alpha, df1, df2))
+        pwr = float(stats.ncf.sf(crit, df1, df2, ncp))
+        return EvalStats(
+            power=_clamp_prob(pwr, 0.0),
+            total_n=actual_n,
+            group_sizes=[blocks] * t_groups,
             df_label=f"df = ({int(df1)}, {int(df2)})",
             df_values=[df1, df2],
             critical_value=crit,
@@ -676,6 +706,39 @@ def run_power_analysis(req: PowerRequest) -> PowerResult:
             f"n = {per_cell} per cell (balanced total N = {balanced_n})."
         )
 
+    if req.test_family == TestFamily.ANOVA_RCBD:
+        rho = req.corr_among_measures
+        t_groups = req.num_groups
+        blocks = ev.total_n // t_groups
+        df_rcbd = (blocks - 1) * (t_groups - 1)
+        df_crd = ev.total_n - t_groups
+        fisher_df_adj = ((df_rcbd + 1.0) * (df_crd + 3.0)) / ((df_rcbd + 3.0) * (df_crd + 1.0))
+        expected_re = (1.0 / max(1.0 - rho, 1e-6)) * fisher_df_adj
+        crd_req = req.model_copy(
+            update={
+                "test_family": TestFamily.ANOVA_ONE_WAY,
+                "mode": CalculationMode.A_PRIORI,
+                "effect_size": solved_es,
+                "target_power": req.target_power or ev.power,
+                "include_curve": False,
+                "include_sensitivity_table": False,
+            }
+        )
+        try:
+            crd_n = solve_sample_size(crd_req, solved_es, req.target_power or ev.power).total_n
+            saved = crd_n - ev.total_n
+            pct_saved = (saved / crd_n * 100.0) if crd_n > 0 else 0.0
+            notes.append(
+                f"Blocking efficiency (Reynolds, 2026): With {blocks} complete blocks (ρ_block = {rho:.2f}), "
+                f"expected Fisher Relative Efficiency RE = {expected_re:.2f}× vs. an unblocked CRD. "
+                f"An equivalent CRD would require N = {crd_n} ({'saving ' + str(saved) + f' units / {pct_saved:.1f}% reduction' if saved > 0 else 'no reduction at this ρ_block'})."
+            )
+        except ValueError:
+            notes.append(
+                f"Blocking efficiency (Reynolds, 2026): {blocks} complete blocks (ρ_block = {rho:.2f}), "
+                f"expected Fisher Relative Efficiency RE = {expected_re:.2f}×."
+            )
+
     if req.test_family == TestFamily.ANOVA_RM_WITHIN:
         notes.append(
             "Uses the G*Power 3.1 default within-factors specification: "
@@ -697,6 +760,17 @@ def run_power_analysis(req: PowerRequest) -> PowerResult:
         params_used["allocation_ratio"] = req.allocation_ratio
     elif req.test_family == TestFamily.ANOVA_ONE_WAY:
         params_used["num_groups"] = req.num_groups
+    elif req.test_family == TestFamily.ANOVA_RCBD:
+        t_groups = req.num_groups
+        blocks = ev.total_n // t_groups
+        df_rcbd = (blocks - 1) * (t_groups - 1)
+        df_crd = ev.total_n - t_groups
+        fisher_df_adj = ((df_rcbd + 1.0) * (df_crd + 3.0)) / ((df_rcbd + 3.0) * (df_crd + 1.0))
+        expected_re = (1.0 / max(1.0 - req.corr_among_measures, 1e-6)) * fisher_df_adj
+        params_used["num_groups"] = t_groups
+        params_used["num_blocks"] = blocks
+        params_used["block_variance_share"] = req.corr_among_measures
+        params_used["expected_relative_efficiency"] = round(expected_re, 3)
     elif req.test_family == TestFamily.ANOVA_FACTORIAL:
         params_used["numerator_df"] = req.numerator_df
         params_used["num_groups"] = req.num_groups

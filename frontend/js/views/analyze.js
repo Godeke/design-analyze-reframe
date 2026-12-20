@@ -371,6 +371,14 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
       htmlParts.push(makeSelectField("opt_outcome", "Dependent Variable", numCols, pickDefault(["post_score", "outcome"], numCols)));
       const defFact = new Set([pickDefault(["treatment", "group"], catCols)].filter(Boolean));
       htmlParts.push(makeCheckPills("categorical_predictors", "Grouping Factors (One-Way or Factorial)", catCols, defFact));
+      htmlParts.push(
+        makeCheckPills(
+          "blocking_factors",
+          "Blocking Factor(s) — Additive Nuisance Controls (RCBD / Latin Square)",
+          catCols,
+          new Set()
+        )
+      );
       htmlParts.push(makeCheckPills("covariates", "Optional Covariates (ANCOVA)", numCols, new Set()));
       htmlParts.push(`
         <div class="field-row">
@@ -386,7 +394,7 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
             { value: "none", label: "None" },
           ], "tukey")}
         </div>
-        <div class="field"><label class="checkbox-inline"><input type="checkbox" id="opt_interactions" /> Include factor interactions</label></div>`);
+        <div class="field"><label class="checkbox-inline"><input type="checkbox" id="opt_interactions" /> Include treatment factor interactions (blocks stay additive)</label></div>`);
     } else if (type === "rm_anova") {
       htmlParts.push(makeSelectField("opt_outcome", "Repeated Outcome Variable (Y)", numCols, pickDefault(["outcome", "post_score"], numCols)));
       htmlParts.push(makeSelectField("opt_cluster_var", "Subject / Participant ID", idCandidates.length ? idCandidates : cols, pickDefault(["subject_id", "clinic_id"], idCandidates)));
@@ -654,16 +662,30 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
     const gl2 = valOf("opt_group_level_2");
     if (gl2) setSelectOptionsExcluded("opt_group_level_1", new Set([gl2]));
 
-    // 3. Checkbox pills: Grouping Factors cannot include Outcome
+    // 3. Checkbox pills: Grouping Factors cannot include Outcome or any checked Blocking Factor
     const factorExcl = new Map();
     if (outcome) factorExcl.set(outcome, "Ineligible: selected as Dependent Variable");
+    for (const b of checkedValues("blocking_factors")) {
+      factorExcl.set(b, "Ineligible: already selected as an additive Blocking Factor");
+    }
     setCheckPillsExcluded("categorical_predictors", factorExcl);
 
-    // 4. Checkbox pills: Covariates cannot include Outcome OR any checked Grouping Factor
+    // 3b. Checkbox pills: Blocking Factors cannot include Outcome or any checked Grouping Factor
+    const blockExcl = new Map();
+    if (outcome) blockExcl.set(outcome, "Ineligible: selected as Dependent Variable");
+    for (const f of checkedValues("categorical_predictors")) {
+      blockExcl.set(f, "Ineligible: already selected as a Grouping Factor");
+    }
+    setCheckPillsExcluded("blocking_factors", blockExcl);
+
+    // 4. Checkbox pills: Covariates cannot include Outcome, Grouping Factor, OR Blocking Factor
     const covExcl = new Map();
     if (outcome) covExcl.set(outcome, "Ineligible: selected as Dependent Variable");
     for (const f of checkedValues("categorical_predictors")) {
       covExcl.set(f, "Ineligible: already selected as a Grouping Factor");
+    }
+    for (const b of checkedValues("blocking_factors")) {
+      covExcl.set(b, "Ineligible: already selected as a Blocking Factor");
     }
     setCheckPillsExcluded("covariates", covExcl);
 
@@ -756,6 +778,8 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
     if (inflPreds.length) payload.inflation_predictors = inflPreds;
     const catPreds = checkedValues("categorical_predictors").filter((p) => p !== outcome);
     if (catPreds.length) payload.categorical_predictors = catPreds;
+    const blockFactors = checkedValues("blocking_factors").filter((b) => b !== outcome);
+    if (blockFactors.length) payload.blocking_factors = blockFactors;
     const covs = checkedValues("covariates").filter((p) => p !== outcome);
     if (covs.length) payload.covariates = covs;
     const items = checkedValues("items");
@@ -905,7 +929,7 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
       syncGlmExtras();
     } else if (
       e.target.matches(
-        "#opt_outcome, #opt_cluster_var, #opt_time_var, #opt_between_var, #opt_offset_var, #opt_layer_var, #opt_var1, #opt_var2, #opt_group_level_1, #opt_group_level_2, input[name='categorical_predictors'], input[name='outcomes']"
+        "#opt_outcome, #opt_cluster_var, #opt_time_var, #opt_between_var, #opt_offset_var, #opt_layer_var, #opt_var1, #opt_var2, #opt_group_level_1, #opt_group_level_2, input[name='categorical_predictors'], input[name='blocking_factors'], input[name='outcomes']"
       )
     ) {
       syncRoleExclusions();

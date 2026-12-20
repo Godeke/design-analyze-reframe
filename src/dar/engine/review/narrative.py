@@ -18,6 +18,12 @@ def _design_detail_clause(result: PowerResult) -> str:
     fam = result.test_family
     if fam == TestFamily.ANOVA_ONE_WAY:
         return f" across {p['num_groups']} groups"
+    if fam == TestFamily.ANOVA_RCBD:
+        return (
+            f" across {p['num_groups']} treatments in {p['num_blocks']} complete blocks "
+            f"(expected block variance share ρ_block = {_fmt_prob_apa(p['block_variance_share'])}, "
+            f"expected Relative Efficiency RE = {p['expected_relative_efficiency']:.2f}×)"
+        )
     if fam == TestFamily.ANOVA_FACTORIAL:
         return f" ({p['num_groups']} cells, numerator df = {p['numerator_df']})"
     if fam == TestFamily.ANOVA_RM_WITHIN:

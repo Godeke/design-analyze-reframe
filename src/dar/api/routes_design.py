@@ -1,10 +1,20 @@
-"""Design pillar API routes: power & sample size and effect-size converters."""
+"""Design pillar API routes: power & sample size, effect-size converters, and study design/blocking."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import Response
 from pydantic import BaseModel
 
+from dar.engine.design.blocking import (
+    StudyDesignRequest,
+    StudyDesignResult,
+    export_allocation_csv,
+    export_allocation_xlsx,
+    generate_study_design,
+)
 from dar.engine.design.models import (
     EffectSizeConvertRequest,
     EffectSizeConvertResponse,
@@ -76,3 +86,42 @@ def convert_es(req: EffectSizeConvertRequest) -> EffectSizeConvertResponse:
         return convert_effect_size(req)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/study-design", response_model=StudyDesignResult)
+def build_study_design(req: StudyDesignRequest) -> StudyDesignResult:
+    """Generate a reproducible blocked/unblocked randomization plan and pre-data Skeleton ANOVA."""
+    try:
+        return generate_study_design(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/study-design/export")
+def export_study_design(
+    req: StudyDesignRequest,
+    format: Literal["csv", "xlsx"] = Query("csv"),
+) -> Response:
+    """Download the generated restricted randomization run-sheet as CSV or multi-sheet Excel (.xlsx)."""
+    try:
+        result = generate_study_design(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if format == "xlsx":
+        payload = export_allocation_xlsx(result)
+        return Response(
+            content=payload,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": f'attachment; filename="dar_allocation_{result.design_type}_seed{result.seed}.xlsx"'
+            },
+        )
+    csv_bytes = export_allocation_csv(result)
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="dar_allocation_{result.design_type}_seed{result.seed}.csv"'
+        },
+    )

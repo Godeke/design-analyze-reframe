@@ -39,6 +39,16 @@
   <main class="workspace">
     <!-- ==================== PILLAR 1: DESIGN ==================== -->
     <section id="pillar-design" class="pillar-view active">
+      <div class="design-subnav" role="tablist" aria-label="Design modules">
+        <button type="button" class="design-subtab active" data-design-sub="power" role="tab" aria-selected="true">
+          Power &amp; Sample Size
+        </button>
+        <button type="button" class="design-subtab" data-design-sub="blocking" role="tab" aria-selected="false">
+          Study Design &amp; Blocking
+        </button>
+      </div>
+
+      <div id="design-sub-power">
       <div class="section-header">
         <div>
           <h2>Power &amp; Sample Size</h2>
@@ -71,6 +81,7 @@
                 </optgroup>
                 <optgroup label="ANOVA (F-Tests)">
                   <option value="anova_one_way">One-Way Fixed-Effects ANOVA</option>
+                  <option value="anova_rcbd">Randomized Complete Block ANOVA (RCBD)</option>
                   <option value="anova_factorial">Factorial ANOVA (Main Effects &amp; Interactions)</option>
                   <option value="anova_rm_within">Repeated-Measures ANOVA (Within-Factors)</option>
                 </optgroup>
@@ -146,6 +157,20 @@
                 <label for="anova_groups">Number of Groups (k)</label>
                 <input id="anova_groups" type="number" step="1" min="2" max="50" value="3" />
               </div>
+            </div>
+
+            <div class="subpanel hidden" id="params-anova-rcbd">
+              <div class="field-row">
+                <div class="field">
+                  <label for="rcbd_groups">Treatments (t)</label>
+                  <input id="rcbd_groups" type="number" step="1" min="2" max="50" value="3" />
+                </div>
+                <div class="field">
+                  <label for="rcbd_rho">Block Variance Share (ρ_block)</label>
+                  <input id="rcbd_rho" type="number" step="0.05" min="0" max="0.90" value="0.35" />
+                </div>
+              </div>
+              <span class="hint">Proportion of CRD error variance absorbed by blocking (e.g., litter, batch, cage, cohort). Higher ρ_block increases Fisher Relative Efficiency (RE) and reduces required blocks.</span>
             </div>
 
             <div class="subpanel hidden" id="params-anova-factorial">
@@ -303,6 +328,191 @@
             <div id="table-view-html" class="apa-preview"></div>
             <pre id="table-view-markdown" class="code-block hidden"></pre>
             <pre id="table-view-latex" class="code-block hidden"></pre>
+          </div>
+        </div>
+      </div>
+      </div>
+
+      <!-- ==================== DESIGN SUB-VIEW 2: STUDY DESIGN & BLOCKING ==================== -->
+      <div id="design-sub-blocking" class="hidden">
+        <div class="section-header">
+          <div>
+            <h2>Study Design, Skeleton ANOVA &amp; Restricted Randomization</h2>
+            <p class="muted">Build reproducible CRD, RCBD, Latin Square, Graeco-Latin Square, and Incomplete Block (BIBD) allocation plans with pre-data degrees of freedom tables and Relative Efficiency estimates (Reynolds, 2026).</p>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-secondary btn-sm" id="sd-dl-csv-btn">Download Run-Sheet (.csv)</button>
+            <button type="button" class="btn btn-primary btn-sm" id="sd-dl-xlsx-btn">Download Workbook (.xlsx)</button>
+          </div>
+        </div>
+
+        <div class="workbench-grid">
+          <aside class="card config-panel">
+            <form id="study-design-form" novalidate>
+              <div class="field">
+                <label for="sd_design_type">Experimental Design Archetype</label>
+                <select id="sd_design_type" name="design_type">
+                  <option value="rcbd" selected>Randomized Complete Block Design (RCBD)</option>
+                  <option value="crd">Completely Randomized Design (CRD)</option>
+                  <option value="latin_square">Latin Square Design (2 Blocking Factors)</option>
+                  <option value="graeco_latin">Graeco-Latin Square (3 Blocking Factors)</option>
+                  <option value="bibd">Balanced Incomplete Block Design (BIBD / IBD)</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="sd_treatments">Treatment Conditions (comma-separated)</label>
+                <input id="sd_treatments" type="text" value="Control, Drug_Low, Drug_High" />
+                <span class="hint">2 to 12 unique names (Latin ≥ 3; Graeco-Latin 3–9 except 6; BIBD ≥ 3).</span>
+              </div>
+
+              <div class="field-row">
+                <div class="field">
+                  <label for="sd_seed">Randomization Seed</label>
+                  <input id="sd_seed" type="number" step="1" min="0" max="2147483647" value="2026" />
+                </div>
+                <div class="field" id="sd-wrap-rho">
+                  <label for="sd_rho">Expected Block Share (ρ)</label>
+                  <input id="sd_rho" type="number" step="0.05" min="0" max="0.90" value="0.35" />
+                </div>
+              </div>
+
+              <!-- CRD -->
+              <div class="subpanel hidden" id="sd-params-crd">
+                <div class="field">
+                  <label for="sd_replicates">Replicates per Treatment (n)</label>
+                  <input id="sd_replicates" type="number" step="1" min="2" max="200" value="6" />
+                </div>
+              </div>
+
+              <!-- RCBD -->
+              <div class="subpanel" id="sd-params-rcbd">
+                <div class="field-row">
+                  <div class="field">
+                    <label for="sd_num_blocks">Complete Blocks (b)</label>
+                    <input id="sd_num_blocks" type="number" step="1" min="2" max="100" value="6" />
+                  </div>
+                  <div class="field">
+                    <label for="sd_cell_reps">Units / Block×Trt (m)</label>
+                    <input id="sd_cell_reps" type="number" step="1" min="1" max="20" value="1" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="sd_block_label">Blocking Factor Name</label>
+                  <input id="sd_block_label" type="text" value="Litter" />
+                  <span class="hint">e.g., Litter, Batch, Day, Cage, Clinic, Cohort.</span>
+                </div>
+              </div>
+
+              <!-- Latin / Graeco-Latin -->
+              <div class="subpanel hidden" id="sd-params-latin">
+                <div class="field">
+                  <label for="sd_num_squares">Replicated Squares (s)</label>
+                  <input id="sd_num_squares" type="number" step="1" min="1" max="20" value="2" />
+                  <span class="hint">Use s ≥ 2 for small t (e.g., 3×3 or 4×4) to keep error df ≥ 10.</span>
+                </div>
+                <div class="field-row">
+                  <div class="field">
+                    <label for="sd_row_label">Row Block Name</label>
+                    <input id="sd_row_label" type="text" value="Batch" />
+                  </div>
+                  <div class="field">
+                    <label for="sd_col_label">Column Block Name</label>
+                    <input id="sd_col_label" type="text" value="TimeSlot" />
+                  </div>
+                </div>
+                <div class="field hidden" id="sd-wrap-third-label">
+                  <label for="sd_third_label">3rd Orthogonal Block Name (Greek)</label>
+                  <input id="sd_third_label" type="text" value="Chamber" />
+                </div>
+              </div>
+
+              <!-- BIBD -->
+              <div class="subpanel hidden" id="sd-params-bibd">
+                <div class="field-row">
+                  <div class="field">
+                    <label for="sd_block_size">Block Size (k &lt; t)</label>
+                    <input id="sd_block_size" type="number" step="1" min="2" max="11" value="2" />
+                  </div>
+                  <div class="field">
+                    <label for="sd_bibd_blocks">Number of Blocks (b)</label>
+                    <input id="sd_bibd_blocks" type="number" step="1" min="2" max="100" value="6" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="sd_auto_bibd" checked />
+                    Auto-select exact balanced C(t, k) blocks
+                  </label>
+                </div>
+                <div class="field">
+                  <label for="sd_bibd_block_label">Blocking Factor Name</label>
+                  <input id="sd_bibd_block_label" type="text" value="Cohort" />
+                </div>
+              </div>
+
+              <div id="sd-error" class="alert alert-error hidden" role="alert"></div>
+
+              <div class="btn-group" style="margin-top: 8px;">
+                <button type="submit" class="btn btn-primary" style="flex:1;">Generate Design Plan</button>
+                <button type="button" class="btn btn-secondary" id="sd-reseed-btn" title="Pick a fresh random seed">New Seed</button>
+              </div>
+            </form>
+          </aside>
+
+          <div class="results-column">
+            <div class="kpi-grid" id="sd-kpi-grid"></div>
+            <div id="sd-notes" class="notes-stack hidden"></div>
+
+            <!-- Pre-Data Skeleton ANOVA (df) Table -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3>Pre-Data Skeleton ANOVA (Degrees of Freedom)</h3>
+                  <p class="muted small">Verify error df and model structure before collecting data (Mead's guideline: 10–20 error df).</p>
+                </div>
+                <span class="type-badge" id="sd-design-badge">RCBD</span>
+              </div>
+              <div id="sd-skeleton-table" class="apa-preview"></div>
+            </div>
+
+            <!-- Optional Square Layout Matrices (Latin / Graeco-Latin) -->
+            <div class="card hidden" id="sd-matrices-card">
+              <div class="card-header">
+                <div>
+                  <h3>Orthogonal Square Layout Preview</h3>
+                  <p class="muted small">Each treatment (and Greek factor in Graeco-Latin) appears exactly once per row and column.</p>
+                </div>
+              </div>
+              <div id="sd-matrices-wrap" class="matrices-wrap"></div>
+            </div>
+
+            <!-- Restricted Randomization Allocation Run-Sheet -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3>Restricted Randomization &amp; Allocation Run-Sheet</h3>
+                  <p class="muted small" id="sd-alloc-subtitle">Seeded, reproducible bench schedule with blank <code>Outcome</code> column ready for data entry.</p>
+                </div>
+                <div class="btn-group">
+                  <button type="button" class="btn btn-secondary btn-sm" id="sd-copy-csv-btn">Copy CSV</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="sd-pin-review-btn">Pin to Review</button>
+                </div>
+              </div>
+              <div id="sd-allocation-table" class="allocation-scroll"></div>
+            </div>
+
+            <!-- Draft Methods Justification -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3>Draft APA Methods Paragraph (Design &amp; Randomization)</h3>
+                  <p class="muted small">Documents blocking structure, restricted randomization, seed, and planned additive analysis.</p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="sd-copy-narrative-btn">Copy Paragraph</button>
+              </div>
+              <blockquote class="narrative-box" id="sd-narrative-text"></blockquote>
+            </div>
           </div>
         </div>
       </div>
