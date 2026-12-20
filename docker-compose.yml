@@ -1,0 +1,28 @@
+services:
+  dar:
+    build: .
+    restart: unless-stopped
+    environment:
+      DAR_MAX_UPLOAD_MB: "${DAR_MAX_UPLOAD_MB:-50}"
+      DAR_MAX_DATASETS_PER_SESSION: "${DAR_MAX_DATASETS_PER_SESSION:-20}"
+      DAR_MAX_SESSIONS: "${DAR_MAX_SESSIONS:-200}"
+      DAR_CORS_ORIGINS: "${DAR_CORS_ORIGINS:-}"
+    expose:
+      - "8000"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - dar
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,14 @@
+timewarp.dev {
+	redir https://www.timewarp.dev{uri} permanent
+}
+
+sfb.timewarp.dev {
+	redir https://empire.timewarp.dev{uri} permanent
+}
+
+dar.timewarp.dev, 165-232-49-149.sslip.io {
+	encode zstd gzip
+	reverse_proxy dar:8000 {
+		header_up X-Real-IP {remote_host}
+	}
+}
