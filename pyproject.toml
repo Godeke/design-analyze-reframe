@@ -39,7 +39,11 @@ where = ["src"]
 "share/dar/frontend" = ["frontend/index.html"]
 "share/dar/frontend/styles" = ["frontend/styles/main.css"]
 "share/dar/frontend/js" = ["frontend/js/api.js", "frontend/js/app.js", "frontend/js/chart.js"]
-"share/dar/frontend/js/views" = ["frontend/js/views/analyze.js", "frontend/js/views/power.js"]
+"share/dar/frontend/js/views" = [
+    "frontend/js/views/analyze.js",
+    "frontend/js/views/power.js",
+    "frontend/js/views/study_design.js",
+]
 
 [tool.ruff]
 line-length = 120

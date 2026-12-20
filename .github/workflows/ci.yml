@@ -33,4 +33,4 @@ jobs:
       - name: Verify non-editable wheel build includes frontend assets
         run: |
           pip wheel --no-deps -w dist .
-          python -c "import glob, zipfile; whl = glob.glob('dist/*.whl')[0]; z = zipfile.ZipFile(whl); names = z.namelist(); assert any('frontend/index.html' in n for n in names), names; print('Wheel OK:', whl)"
+          python -c "import glob, pathlib, zipfile; whl = glob.glob('dist/*.whl')[0]; z = zipfile.ZipFile(whl); names = z.namelist(); expected = [p.as_posix() for p in pathlib.Path('frontend').rglob('*') if p.is_file()]; missing = [e for e in expected if not any(e in n for n in names)]; assert not missing, f'Missing frontend assets in wheel: {missing}'; print('Wheel OK:', whl, f'({len(expected)} frontend files)')"
