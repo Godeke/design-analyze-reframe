@@ -31,6 +31,7 @@ from dar.engine.analyze.models import (
     AnalysisResult,
     AnalyzeRequest,
     AssumptionCheck,
+    DesignBridgeSpec,
     KpiMetric,
     ResultTable,
 )
@@ -115,7 +116,7 @@ def run_glm(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     fam_obj, fam_label, link_label = _resolve_glm_family(
         req.glm_family, req.glm_link, req.tweedie_var_power, req.nb_alpha
     )
-    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions)
+    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions, req.reference_levels)
     formula = f"{q(req.outcome)} ~ {rhs}"
     offset_arr = sub[req.offset_var].to_numpy(dtype=float) if req.offset_var else None
 
@@ -212,6 +213,19 @@ def run_glm(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         f"The model achieved deviance = {fmt_num(dev, 2)} (df = {int(fit.df_resid)}, deviance pseudo-R² = {fmt_num(pseudo_r2, 3)}, "
         f"AIC = {fmt_num(float(fit.aic), 1)}, Pearson dispersion φ = {fmt_num(dispersion, 2)})."
     )
+    glm_bridge: DesignBridgeSpec | None = None
+    if req.glm_family == "binomial" and link_label == "logit":
+        base_p = float(np.clip(np.mean(y_vals), 0.05, 0.95))
+        non_int_b = [abs(e) for t, e in zip(terms_clean, ests) if t.lower() != "intercept" and math.isfinite(e)]
+        obs_or = math.exp(min(max(non_int_b), 2.5)) if non_int_b else 2.0
+        obs_or = float(np.clip(obs_or, 1.15, 15.0))
+        glm_bridge = DesignBridgeSpec(
+            test_family="logistic_regression",
+            total_n=n_used,
+            effect_size=round(obs_or, 2),
+            effect_label=f"Observed OR ≈ {obs_or:.2f} (base rate p₀ = {base_p:.2f})",
+            extra_params={"base_prob": round(base_p, 2), "r_sq_other": 0.0},
+        )
     return AnalysisResult(
         analysis_type="glm",
         analysis_label=f"GLM: {fam_label} ({link_label} link)",
@@ -231,6 +245,7 @@ def run_glm(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
             highs,
             x_label="Link-Scale Estimate B (95% CI)",
         ),
+        design_bridge=glm_bridge,
     )
 
 
@@ -251,7 +266,7 @@ def run_ordinal_reg(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         raise ValueError(f"Ordinal regression requires at least 3 ordered outcome levels, found {len(levels)}.")
 
     y_cat = pd.Categorical(sub[req.outcome], categories=levels, ordered=True)
-    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions)
+    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions, req.reference_levels)
     # Build with intercept then drop Intercept column so treatment coding retains full-rank k-1 dummies
     exog_full = patsy.dmatrix(f"1 + {rhs}", data=sub, return_type="dataframe")
     exog_df = exog_full.drop(columns=["Intercept"], errors="ignore")
@@ -341,12 +356,17 @@ def run_multinomial_logit(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisRes
 
     sub = ds.df[cols].copy().dropna()
     n_used = len(sub)
-    y_cat = pd.Categorical(sub[req.outcome].astype(str))
+    raw_cats = sorted(sub[req.outcome].astype(str).unique().tolist())
+    ref_override = req.reference_levels.get(req.outcome)
+    if ref_override and str(ref_override) in raw_cats:
+        raw_cats.remove(str(ref_override))
+        raw_cats.insert(0, str(ref_override))
+    y_cat = pd.Categorical(sub[req.outcome].astype(str), categories=raw_cats)
     categories = list(y_cat.categories)
     if len(categories) < 3:
         raise ValueError(f"Multinomial logit requires at least 3 outcome categories (found {len(categories)}). Use Binomial GLM for 2 classes.")
 
-    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions)
+    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions, req.reference_levels)
     exog_df = patsy.dmatrix(f"1 + {rhs}", data=sub, return_type="dataframe")
 
     with warnings.catch_warnings():
@@ -455,7 +475,7 @@ def run_zero_inflated(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     if zero_frac == 0.0:
         raise ValueError("Outcome contains no zeros; use standard Poisson or Negative Binomial GLM instead.")
 
-    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions)
+    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions, req.reference_levels)
     exog_df = patsy.dmatrix(f"1 + {rhs}", data=sub, return_type="dataframe")
     if req.inflation_predictors:
         inf_rhs = build_treatment_rhs(sub, req.inflation_predictors, req.categorical_predictors, False)
@@ -588,7 +608,7 @@ def run_gee(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     }
     cov_label, cov_obj = cov_map[req.gee_cov_struct]
 
-    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions)
+    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions, req.reference_levels)
     formula = f"{q(req.outcome)} ~ {rhs}"
     offset_arr = sub[req.offset_var].to_numpy(dtype=float) if req.offset_var else None
 

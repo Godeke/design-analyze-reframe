@@ -40,8 +40,14 @@ def _design_detail_clause(result: PowerResult) -> str:
         )
     if fam == TestFamily.CHI_SQUARE:
         return f" (df = {p['df']})"
-    if fam in (TestFamily.T_INDEPENDENT, TestFamily.PROPORTIONS_TWO) and p.get("allocation_ratio", 1.0) != 1.0:
+    if fam in (TestFamily.T_INDEPENDENT, TestFamily.PROPORTIONS_TWO, TestFamily.MANN_WHITNEY, TestFamily.TOST_EQUIVALENCE) and p.get("allocation_ratio", 1.0) != 1.0:
         return f" with an allocation ratio of n₂/n₁ = {p['allocation_ratio']:g}"
+    if fam == TestFamily.LOGISTIC_REGRESSION:
+        return f" (baseline event probability p₀ = {_fmt_prob_apa(p['base_prob'])}, covariate R² = {_fmt_prob_apa(p['r_sq_other'])})"
+    if fam == TestFamily.CLUSTER_RCT:
+        return f" (mean cluster size m = {p['cluster_size']}, ICC = {_fmt_prob_apa(p['icc'])})"
+    if fam == TestFamily.SURVIVAL_LOGRANK:
+        return f" (expected event rate = {p['event_prob'] * 100:.0f}%)"
     return ""
 
 

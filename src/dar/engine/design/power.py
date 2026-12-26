@@ -122,6 +122,48 @@ FAMILY_META: dict[TestFamily, FamilyMeta] = {
         supports_tails=False,
         benchmarks={"Small": 0.10, "Medium": 0.30, "Large": 0.50},
     ),
+    TestFamily.MANN_WHITNEY: FamilyMeta(
+        label="Mann–Whitney U Test (Two Groups, Non-Parametric)",
+        metric_name="Cohen's d (location shift)",
+        symbol="d",
+        supports_tails=True,
+        benchmarks={"Small": 0.20, "Medium": 0.50, "Large": 0.80},
+    ),
+    TestFamily.WILCOXON_SIGNED: FamilyMeta(
+        label="Wilcoxon Signed-Rank Test (Matched Pairs, Non-Parametric)",
+        metric_name="Cohen's d_z",
+        symbol="d_z",
+        supports_tails=True,
+        benchmarks={"Small": 0.20, "Medium": 0.50, "Large": 0.80},
+    ),
+    TestFamily.LOGISTIC_REGRESSION: FamilyMeta(
+        label="Logistic Regression (Wald z-Test, Hsieh 1998)",
+        metric_name="Odds Ratio (per 1-SD X)",
+        symbol="OR",
+        supports_tails=True,
+        benchmarks={"Small": 1.50, "Medium": 2.50, "Large": 4.00},
+    ),
+    TestFamily.CLUSTER_RCT: FamilyMeta(
+        label="Cluster-Randomized / MixedLM Two-Arm Trial",
+        metric_name="Cohen's d",
+        symbol="d",
+        supports_tails=True,
+        benchmarks={"Small": 0.20, "Medium": 0.50, "Large": 0.80},
+    ),
+    TestFamily.SURVIVAL_LOGRANK: FamilyMeta(
+        label="Survival Analysis — Log-Rank Test (Schoenfeld)",
+        metric_name="Hazard Ratio",
+        symbol="HR",
+        supports_tails=True,
+        benchmarks={"Small": 1.30, "Medium": 1.50, "Large": 2.00},
+    ),
+    TestFamily.TOST_EQUIVALENCE: FamilyMeta(
+        label="Equivalence Test (TOST — Independent Two-Group)",
+        metric_name="Equivalence Margin (Δ in Cohen's d)",
+        symbol="Δ",
+        supports_tails=False,
+        benchmarks={"Small": 0.30, "Medium": 0.50, "Large": 0.80},
+    ),
 }
 
 
@@ -150,13 +192,15 @@ def _split_two_groups(total_n: int, ratio: float, min_per_group: int) -> tuple[i
 def _n_from_unit(req: PowerRequest, unit: int) -> tuple[int, list[int] | None]:
     """Map an integer search unit to (total_n, optional group_sizes)."""
     fam = req.test_family
-    if fam == TestFamily.T_INDEPENDENT:
+    if fam in (TestFamily.T_INDEPENDENT, TestFamily.PROPORTIONS_TWO, TestFamily.MANN_WHITNEY, TestFamily.SURVIVAL_LOGRANK, TestFamily.TOST_EQUIVALENCE):
         n1 = max(2, unit)
         n2 = max(2, round(req.allocation_ratio * n1))
         return n1 + n2, [n1, n2]
-    if fam == TestFamily.PROPORTIONS_TWO:
-        n1 = max(2, unit)
-        n2 = max(2, round(req.allocation_ratio * n1))
+    if fam == TestFamily.CLUSTER_RCT:
+        k1 = max(2, unit)
+        k2 = max(2, round(req.allocation_ratio * k1))
+        n1 = k1 * req.cluster_size
+        n2 = k2 * req.cluster_size
         return n1 + n2, [n1, n2]
     if fam in (TestFamily.ANOVA_ONE_WAY, TestFamily.ANOVA_RCBD):
         per_group = max(2, unit)
@@ -170,8 +214,21 @@ def _n_from_unit(req: PowerRequest, unit: int) -> tuple[int, list[int] | None]:
 def _min_unit(req: PowerRequest) -> int:
     """Minimum valid integer unit for binary search."""
     fam = req.test_family
-    if fam in (TestFamily.T_INDEPENDENT, TestFamily.PROPORTIONS_TWO, TestFamily.ANOVA_ONE_WAY, TestFamily.ANOVA_RCBD):
+    if fam in (
+        TestFamily.T_INDEPENDENT,
+        TestFamily.PROPORTIONS_TWO,
+        TestFamily.ANOVA_ONE_WAY,
+        TestFamily.ANOVA_RCBD,
+        TestFamily.MANN_WHITNEY,
+        TestFamily.CLUSTER_RCT,
+        TestFamily.SURVIVAL_LOGRANK,
+        TestFamily.TOST_EQUIVALENCE,
+    ):
         return 2
+    if fam == TestFamily.WILCOXON_SIGNED:
+        return 3
+    if fam == TestFamily.LOGISTIC_REGRESSION:
+        return 10
     if fam == TestFamily.ANOVA_RM_WITHIN:
         return 2
     if fam in (TestFamily.T_PAIRED, TestFamily.T_ONE_SAMPLE):
@@ -492,6 +549,153 @@ def evaluate_power(
             ncp=ncp,
         )
 
+    if fam == TestFamily.MANN_WHITNEY:
+        if group_sizes is not None and len(group_sizes) == 2:
+            n1, n2 = group_sizes
+        else:
+            n1, n2 = _split_two_groups(total_n, req.allocation_ratio, min_per_group=2)
+        total_n = n1 + n2
+        are = 3.0 / math.pi  # Pitman ARE under Normal parent (G*Power 3.1 default)
+        df = max(1.0, (n1 + n2) * are - 2.0)
+        n_eff = ((n1 * n2) / (n1 + n2)) * are
+        ncp = abs(effect_size) * math.sqrt(n_eff)
+        crit = float(stats.t.ppf(1.0 - alpha / 2.0, df) if two_sided else stats.t.ppf(1.0 - alpha, df))
+        pwr = _t_power(crit, df, ncp, two_sided)
+        return EvalStats(
+            power=pwr,
+            total_n=total_n,
+            group_sizes=[n1, n2],
+            df_label=f"df = {df:.1f} (ARE = 3/π)",
+            df_values=[df],
+            critical_value=crit,
+            critical_value_symbol="t",
+            ncp=ncp,
+        )
+
+    if fam == TestFamily.WILCOXON_SIGNED:
+        if total_n < 3:
+            raise ValueError("total_n must be at least 3 for Wilcoxon signed-rank power.")
+        are = 3.0 / math.pi
+        df = max(1.0, total_n * are - 1.0)
+        ncp = abs(effect_size) * math.sqrt(total_n * are)
+        crit = float(stats.t.ppf(1.0 - alpha / 2.0, df) if two_sided else stats.t.ppf(1.0 - alpha, df))
+        pwr = _t_power(crit, df, ncp, two_sided)
+        return EvalStats(
+            power=pwr,
+            total_n=total_n,
+            group_sizes=None,
+            df_label=f"df = {df:.1f} (ARE = 3/π)",
+            df_values=[df],
+            critical_value=crit,
+            critical_value_symbol="t",
+            ncp=ncp,
+        )
+
+    if fam == TestFamily.LOGISTIC_REGRESSION:
+        if total_n < 4:
+            raise ValueError("total_n must be at least 4 for logistic regression power.")
+        beta = abs(math.log(effect_size))
+        if beta <= 0:
+            raise ValueError("Odds Ratio must differ from 1.0.")
+        p0 = req.base_prob
+        n_eff = total_n * (1.0 - req.r_sq_other)
+        ncp = beta * math.sqrt(n_eff * p0 * (1.0 - p0))
+        if two_sided:
+            crit = float(stats.norm.ppf(1.0 - alpha / 2.0))
+            pwr = float(stats.norm.sf(crit - ncp) + stats.norm.cdf(-crit - ncp))
+        else:
+            crit = float(stats.norm.ppf(1.0 - alpha))
+            pwr = float(stats.norm.sf(crit - ncp))
+        return EvalStats(
+            power=_clamp_prob(pwr, 0.0),
+            total_n=total_n,
+            group_sizes=None,
+            df_label=f"Wald z (p₀ = {p0:.2f}, R² = {req.r_sq_other:.2f})",
+            df_values=[],
+            critical_value=crit,
+            critical_value_symbol="z",
+            ncp=ncp,
+        )
+
+    if fam == TestFamily.CLUSTER_RCT:
+        m = req.cluster_size
+        deff = 1.0 + (m - 1.0) * req.icc
+        if group_sizes is not None and len(group_sizes) == 2:
+            n1, n2 = group_sizes
+        else:
+            n1, n2 = _split_two_groups(total_n, req.allocation_ratio, min_per_group=2)
+        total_n = n1 + n2
+        k_total = max(4.0, total_n / m)
+        df = max(2.0, k_total - 2.0)
+        n_eff = ((n1 * n2) / (n1 + n2)) / deff
+        ncp = abs(effect_size) * math.sqrt(n_eff)
+        crit = float(stats.t.ppf(1.0 - alpha / 2.0, df) if two_sided else stats.t.ppf(1.0 - alpha, df))
+        pwr = _t_power(crit, df, ncp, two_sided)
+        return EvalStats(
+            power=pwr,
+            total_n=total_n,
+            group_sizes=[n1, n2],
+            df_label=f"df = {df:.1f} (DEFF = {deff:.2f}, m = {m})",
+            df_values=[df],
+            critical_value=crit,
+            critical_value_symbol="t",
+            ncp=ncp,
+        )
+
+    if fam == TestFamily.SURVIVAL_LOGRANK:
+        if group_sizes is not None and len(group_sizes) == 2:
+            n1, n2 = group_sizes
+        else:
+            n1, n2 = _split_two_groups(total_n, req.allocation_ratio, min_per_group=2)
+        total_n = n1 + n2
+        log_hr = abs(math.log(effect_size))
+        if log_hr <= 0:
+            raise ValueError("Hazard Ratio must differ from 1.0.")
+        p_a = n1 / total_n
+        p_b = n2 / total_n
+        events = total_n * req.event_prob
+        ncp = log_hr * math.sqrt(events * p_a * p_b)
+        if two_sided:
+            crit = float(stats.norm.ppf(1.0 - alpha / 2.0))
+            pwr = float(stats.norm.sf(crit - ncp) + stats.norm.cdf(-crit - ncp))
+        else:
+            crit = float(stats.norm.ppf(1.0 - alpha))
+            pwr = float(stats.norm.sf(crit - ncp))
+        return EvalStats(
+            power=_clamp_prob(pwr, 0.0),
+            total_n=total_n,
+            group_sizes=[n1, n2],
+            df_label=f"Schoenfeld z (Events ≈ {math.ceil(events):,})",
+            df_values=[],
+            critical_value=crit,
+            critical_value_symbol="z",
+            ncp=ncp,
+        )
+
+    if fam == TestFamily.TOST_EQUIVALENCE:
+        if group_sizes is not None and len(group_sizes) == 2:
+            n1, n2 = group_sizes
+        else:
+            n1, n2 = _split_two_groups(total_n, req.allocation_ratio, min_per_group=2)
+        total_n = n1 + n2
+        df = float(n1 + n2 - 2)
+        n_eff = (n1 * n2) / (n1 + n2)
+        ncp = abs(effect_size) * math.sqrt(n_eff)
+        crit = float(stats.t.ppf(1.0 - alpha, df))
+        # Exact TOST equivalence power under delta = 0: P(T1 > crit and T2 < -crit)
+        p_one = _t_power(crit, df, ncp, two_sided=False)
+        pwr = max(0.0, 2.0 * p_one - 1.0)
+        return EvalStats(
+            power=_clamp_prob(pwr, 0.0),
+            total_n=total_n,
+            group_sizes=[n1, n2],
+            df_label=f"df = {int(df)} (TOST α = {alpha:g} per bound)",
+            df_values=[df],
+            critical_value=crit,
+            critical_value_symbol="t",
+            ncp=ncp,
+        )
+
     raise ValueError(f"Unsupported test family: {fam}")
 
 
@@ -549,6 +753,13 @@ def solve_sensitivity(req: PowerRequest, total_n: int, target_power: float) -> t
         hi = 1.0 - 1e-6
         if objective(hi) < 0:
             raise ValueError("Sample size is too small to reach target power even as correlation -> 1.")
+    elif req.test_family in (TestFamily.LOGISTIC_REGRESSION, TestFamily.SURVIVAL_LOGRANK):
+        lo = 1.0 + 1e-6
+        hi = 2.0
+        while objective(hi) < 0:
+            hi *= 2.0
+            if hi > 1000.0:
+                raise ValueError("Sample size is too small to reach target power within valid ratio bounds.")
     else:
         hi = 1.0
         while objective(hi) < 0:
@@ -560,19 +771,20 @@ def solve_sensitivity(req: PowerRequest, total_n: int, target_power: float) -> t
     return mde, evaluate_power(req, mde, total_n)
 
 
-def _classify_effect_size(effect_size: float, benchmarks: dict[str, float]) -> str:
+def _classify_effect_size(effect_size: float, benchmarks: dict[str, float], is_ratio: bool = False) -> str:
+    es_cmp = (effect_size if effect_size >= 1.0 else (1.0 / max(effect_size, 1e-9))) if is_ratio else effect_size
     small = benchmarks["Small"]
     medium = benchmarks["Medium"]
     large = benchmarks["Large"]
-    if effect_size < small:
-        return "Very small (< Cohen's small)"
-    if effect_size < (small + medium) / 2.0:
+    if es_cmp < small:
+        return "Very small (< benchmark small)"
+    if es_cmp < (small + medium) / 2.0:
         return "Small"
-    if effect_size < (medium + large) / 2.0:
+    if es_cmp < (medium + large) / 2.0:
         return "Medium"
-    if effect_size < large * 1.35:
+    if es_cmp < large * 1.35:
         return "Large"
-    return "Very large (> Cohen's large)"
+    return "Very large (> benchmark large)"
 
 
 def _build_curves(
@@ -752,12 +964,65 @@ def run_power_analysis(req: PowerRequest) -> PowerResult:
             "relative efficiency of Spearman ranks relative to Pearson's r under bivariate normality."
         )
 
+    if req.test_family in (TestFamily.MANN_WHITNEY, TestFamily.WILCOXON_SIGNED):
+        notes.append(
+            "Uses G*Power 3.1's Normal-parent Pitman Asymptotic Relative Efficiency (ARE = 3/π ≈ 0.9549), "
+            "requiring ~4.7% more participants than the corresponding parametric t-test."
+        )
+
+    if req.test_family == TestFamily.CLUSTER_RCT:
+        deff = 1.0 + (req.cluster_size - 1.0) * req.icc
+        k_tot = math.ceil(ev.total_n / req.cluster_size)
+        k_arm = (
+            f" ({math.ceil(ev.group_sizes[0] / req.cluster_size)} + {math.ceil(ev.group_sizes[1] / req.cluster_size)} clusters per arm)"
+            if ev.group_sizes
+            else ""
+        )
+        notes.append(
+            f"Design Effect DEFF = 1 + ({req.cluster_size} − 1) × {req.icc:.3f} = {deff:.2f}. "
+            f"Requires approximately K = {k_tot} total clusters{k_arm} of average size m = {req.cluster_size}."
+        )
+
+    if req.test_family == TestFamily.SURVIVAL_LOGRANK:
+        req_events = math.ceil(ev.total_n * req.event_prob)
+        notes.append(
+            f"Schoenfeld (1983) log-rank formula: requires approximately E = {req_events:,} observed events "
+            f"(N = {ev.total_n:,} enrolled assuming {req.event_prob * 100:.0f}% event rate during follow-up)."
+        )
+
+    if req.test_family == TestFamily.LOGISTIC_REGRESSION:
+        notes.append(
+            f"Hsieh, Bloch & Larsen (1998) Wald power for a 1-SD change in X at baseline event probability "
+            f"p₀ = {req.base_prob:.2f} (covariate VIF adjustment R² = {req.r_sq_other:.2f})."
+        )
+
+    if req.test_family == TestFamily.TOST_EQUIVALENCE:
+        notes.append(
+            f"Two One-Sided Tests (TOST) equivalence bounds [−{solved_es:.2f}, +{solved_es:.2f}] in Cohen's d "
+            f"assuming true difference δ = 0; corresponds to a {(1.0 - 2.0 * req.alpha) * 100:.0f}% confidence interval."
+        )
+
     params_used: dict[str, Any] = {
         "alpha": req.alpha,
         "tails": req.tails.value if meta.supports_tails else None,
     }
-    if req.test_family in (TestFamily.T_INDEPENDENT, TestFamily.PROPORTIONS_TWO):
+    if req.test_family in (
+        TestFamily.T_INDEPENDENT,
+        TestFamily.PROPORTIONS_TWO,
+        TestFamily.MANN_WHITNEY,
+        TestFamily.TOST_EQUIVALENCE,
+    ):
         params_used["allocation_ratio"] = req.allocation_ratio
+    elif req.test_family == TestFamily.LOGISTIC_REGRESSION:
+        params_used["base_prob"] = req.base_prob
+        params_used["r_sq_other"] = req.r_sq_other
+    elif req.test_family == TestFamily.CLUSTER_RCT:
+        params_used["allocation_ratio"] = req.allocation_ratio
+        params_used["cluster_size"] = req.cluster_size
+        params_used["icc"] = req.icc
+    elif req.test_family == TestFamily.SURVIVAL_LOGRANK:
+        params_used["allocation_ratio"] = req.allocation_ratio
+        params_used["event_prob"] = req.event_prob
     elif req.test_family == TestFamily.ANOVA_ONE_WAY:
         params_used["num_groups"] = req.num_groups
     elif req.test_family == TestFamily.ANOVA_RCBD:
@@ -812,7 +1077,11 @@ def run_power_analysis(req: PowerRequest) -> PowerResult:
         critical_value_symbol=ev.critical_value_symbol,
         noncentrality_param=round(ev.ncp, 4),
         benchmarks=meta.benchmarks,
-        effect_magnitude_label=_classify_effect_size(solved_es, meta.benchmarks),
+        effect_magnitude_label=_classify_effect_size(
+            solved_es,
+            meta.benchmarks,
+            is_ratio=req.test_family in (TestFamily.LOGISTIC_REGRESSION, TestFamily.SURVIVAL_LOGRANK),
+        ),
         notes=notes,
         parameters_used=params_used,
         curves=curves,

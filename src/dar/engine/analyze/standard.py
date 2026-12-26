@@ -311,6 +311,27 @@ def _ungrouped_summary_fallback(
     )
 
 
+def _raincloud_plot_data(title: str, y_label: str, groups_raw: list[tuple[str, np.ndarray]]) -> dict[str, Any]:
+    """Build a raincloud (half-violin + boxplot + jittered points) payload capped at 250 points/group."""
+    groups_out = []
+    for lbl, arr in groups_raw:
+        clean = arr[np.isfinite(arr)]
+        idx = np.linspace(0, len(clean) - 1, min(len(clean), 250), dtype=int) if len(clean) else []
+        groups_out.append(
+            {
+                "label": lbl,
+                "values": [round(float(clean[i]), 4) for i in idx],
+                "n": int(len(clean)),
+            }
+        )
+    return {
+        "type": "raincloud",
+        "title": title,
+        "y_label": y_label,
+        "groups": groups_out,
+    }
+
+
 def _extract_two_groups(
     sub: pd.DataFrame,
     outcome_col: str,
@@ -459,6 +480,11 @@ def run_t_independent(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
             assumptions=assumptions,
             narrative=narrative,
             plot_data=plot_data,
+            diagnostic_plot_data=_raincloud_plot_data(
+                f"Distribution (Raincloud): {col} by {req.group_var}",
+                col,
+                [(g1_name, x1), (g2_name, x2)],
+            ),
             design_bridge=bridge,
         )
 
@@ -902,6 +928,30 @@ def run_mann_whitney(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
             f"and {r['g2']} (Mdn = {r['med2']:.2f}, n = {r['n2']}), yielding U = {r['u']:.1f}, "
             f"p {('= ' + fmt_p(r['p'])) if r['p'] >= 0.001 else fmt_p(r['p'])}, rank-biserial r = {r['r_rb']:.2f}."
         )
+    mw_plot: dict[str, Any] | None = None
+    mw_bridge: DesignBridgeSpec | None = None
+    if not multi and records:
+        r0 = records[0]
+        sub0 = ds.df[[r0["col"], req.group_var]].copy()
+        sub0[r0["col"]] = coerce_numeric(sub0[r0["col"]], r0["col"])
+        sub0 = sub0.dropna()
+        (_, x1_p), (_, x2_p), _ = _extract_two_groups(
+            sub0, r0["col"], req.group_var, req.group_level_1, req.group_level_2, "Mann–Whitney U"
+        )
+        mw_plot = _raincloud_plot_data(
+            f"Distribution (Raincloud): {r0['col']} by {req.group_var}",
+            r0["col"],
+            [(format_level_label(req.group_var, r0["g1"], ds.value_labels), x1_p), (format_level_label(req.group_var, r0["g2"], ds.value_labels), x2_p)],
+        )
+        r_abs = min(abs(r0["r_rb"]), 0.95)
+        approx_d = 2.0 * r_abs / math.sqrt(max(1.0 - r_abs**2, 1e-4))
+        mw_bridge = DesignBridgeSpec(
+            test_family="mann_whitney",
+            total_n=n_used,
+            effect_size=round(min(max(approx_d, 0.05), 3.0), 3),
+            effect_label=f"Approx. |d| = {approx_d:.3f} (from r_rb = {r0['r_rb']:.2f})",
+            extra_params={"allocation_ratio": round(r0["n2"] / max(r0["n1"], 1), 2)},
+        )
     return AnalysisResult(
         analysis_type="mann_whitney",
         analysis_label=f"Mann–Whitney U Test{'s (' + str(len(records)) + ' Outcomes)' if multi else ' (Non-Parametric)'}",
@@ -912,6 +962,8 @@ def run_mann_whitney(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         kpis=kpis,
         tables=[table],
         narrative=narrative,
+        plot_data=mw_plot,
+        design_bridge=mw_bridge,
     )
 
 
@@ -959,6 +1011,14 @@ def run_wilcoxon(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         f"{req.var2} (Mdn = {np.median(sub['v2']):.2f}) across N = {len(sub)} pairs yielded "
         f"W = {w_stat:.1f}, p {('= ' + fmt_p(p_val)) if p_val >= 0.001 else fmt_p(p_val)}, r_rb = {r_rb:.2f}."
     )
+    sd_diff = float(np.std(diffs, ddof=1)) if len(diffs) > 1 else 0.0
+    obs_dz = abs(float(np.mean(diffs)) / sd_diff) if sd_diff > 0 else 0.3
+    wilc_bridge = DesignBridgeSpec(
+        test_family="wilcoxon_signed",
+        total_n=len(sub),
+        effect_size=round(min(max(obs_dz, 0.05), 3.0), 3),
+        effect_label=f"Observed |d_z| = {obs_dz:.3f} (r_rb = {r_rb:.2f})",
+    )
     return AnalysisResult(
         analysis_type="wilcoxon",
         analysis_label="Wilcoxon Signed-Rank Test (Non-Parametric)",
@@ -969,6 +1029,7 @@ def run_wilcoxon(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         kpis=kpis,
         tables=[table],
         narrative=narrative,
+        design_bridge=wilc_bridge,
     )
 
 
@@ -1096,6 +1157,17 @@ def run_kruskal_wallis(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult
             f"difference in {r['col']} across the {r['k']} levels of {req.group_var}, H({r['df']}) = {r['h']:.2f}, "
             f"p {('= ' + fmt_p(r['p'])) if r['p'] >= 0.001 else fmt_p(r['p'])}, ε² = {r['eps_sq']:.3f}."
         )
+    kw_plot: dict[str, Any] | None = None
+    if not multi and omni_records:
+        col0 = omni_records[0]["col"]
+        sub0 = ds.df[[col0, req.group_var]].copy()
+        sub0[col0] = coerce_numeric(sub0[col0], col0)
+        sub0 = sub0.dropna()
+        kw_groups = [
+            (format_level_label(req.group_var, name, ds.value_labels), g[col0].to_numpy(dtype=float))
+            for name, g in sub0.groupby(req.group_var, observed=False)
+        ]
+        kw_plot = _raincloud_plot_data(f"Distribution (Raincloud): {col0} by {req.group_var}", col0, kw_groups)
     return AnalysisResult(
         analysis_type="kruskal_wallis",
         analysis_label=f"Kruskal–Wallis H Test{'s (' + str(len(omni_records)) + ' Outcomes)' if multi else ' & Dunn Post-Hoc'}",
@@ -1106,6 +1178,7 @@ def run_kruskal_wallis(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult
         kpis=kpis,
         tables=tables,
         narrative=narrative,
+        plot_data=kw_plot,
     )
 
 
@@ -1810,6 +1883,41 @@ def _cronbach_alpha(matrix: np.ndarray) -> float:
     return float((k / (k - 1.0)) * (1.0 - np.sum(item_vars) / total_var))
 
 
+def _mcdonald_omega(matrix: np.ndarray) -> float:
+    """Compute McDonald's omega total (ω_t) via 1-factor principal-axis factoring on covariance matrix."""
+    k = matrix.shape[1]
+    if k < 3:
+        return float("nan")
+    cov = np.cov(matrix, rowvar=False, ddof=1)
+    if not np.all(np.isfinite(cov)) or np.any(np.diag(cov) <= 0):
+        return float("nan")
+    # Iterative 1-factor Principal Axis Factoring on covariance matrix
+    diag_var = np.diag(cov).copy()
+    off_abs = np.abs(cov - np.diag(diag_var))
+    comm = np.max(off_abs, axis=1)
+    comm = np.clip(comm, 1e-6, diag_var * 0.999)
+    lam = np.zeros(k, dtype=float)
+    for _ in range(30):
+        reduced = cov.copy()
+        np.fill_diagonal(reduced, comm)
+        eigvals, eigvecs = np.linalg.eigh(reduced)
+        top_val = float(eigvals[-1])
+        if top_val <= 0:
+            return float("nan")
+        lam = eigvecs[:, -1] * math.sqrt(top_val)
+        new_comm = np.clip(lam**2, 0.0, diag_var * 0.9999)
+        if np.max(np.abs(new_comm - comm)) < 1e-6:
+            comm = new_comm
+            break
+        comm = new_comm
+    if float(np.sum(lam)) < 0:
+        lam = -lam
+    uniq = np.maximum(diag_var - lam**2, 0.0)
+    num = float(np.sum(lam)) ** 2
+    den = num + float(np.sum(uniq))
+    return float(num / den) if den > 0 else float("nan")
+
+
 def run_reliability(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     items = req.items or req.predictors
     if len(items) < 2:
@@ -1823,6 +1931,7 @@ def run_reliability(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     mat = sub.to_numpy(dtype=float)
     k = len(items)
     alpha_val = _cronbach_alpha(mat)
+    omega_val = _mcdonald_omega(mat) if k >= 3 else float("nan")
 
     # Exact Feldt (1965) 95% confidence interval for Cronbach's alpha
     df1 = n_used - 1
@@ -1858,25 +1967,29 @@ def run_reliability(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         if math.isfinite(citc):
             citc_bars.append({"label": col, "value": round(citc, 4)})
 
+    omega_note = f", McDonald's ω_t = {fmt_num(omega_val, 3)}" if math.isfinite(omega_val) else ""
     table = ResultTable(
         title="Item-Total Reliability Diagnostics (SPSS Style)",
         columns=["Item", "Mean", "SD", "Corrected Item-Total r", "Cronbach's α if Deleted"],
         rows=item_rows,
         align=["left", "right", "right", "right", "right"],
-        note=f"Overall Cronbach's α = {alpha_val:.3f}, Feldt 95% CI [{ci_low:.3f}, {ci_high:.3f}], mean inter-item r = {mean_r:.3f}.",
+        note=f"Overall Cronbach's α = {alpha_val:.3f}, Feldt 95% CI [{ci_low:.3f}, {ci_high:.3f}]{omega_note}, mean inter-item r = {mean_r:.3f}.",
     )
     kpis = [
         KpiMetric(label="Cronbach's α", value=f"{alpha_val:.3f}", sub=f"95% CI [{ci_low:.3f}, {ci_high:.3f}]"),
+        KpiMetric(label="McDonald's ω", value=fmt_num(omega_val, 3), sub="1-factor PAF total ω" if math.isfinite(omega_val) else "Requires ≥ 3 items"),
         KpiMetric(label="Items (k)", value=str(k), sub=f"Mean inter-item r = {mean_r:.3f}"),
         KpiMetric(label="Complete Cases", value=str(n_used), sub=f"{len(ds.df) - n_used} dropped"),
     ]
     narrative = (
         f"Internal consistency reliability across {k} items (N = {n_used}) yielded Cronbach's α = {alpha_val:.3f} "
-        f"(Feldt 95% CI [{ci_low:.3f}, {ci_high:.3f}]), with a mean inter-item correlation of r = {mean_r:.3f}."
+        f"(Feldt 95% CI [{ci_low:.3f}, {ci_high:.3f}])"
+        f"{(f' and McDonald’s ω = {omega_val:.3f}') if math.isfinite(omega_val) else ''}, "
+        f"with a mean inter-item correlation of r = {mean_r:.3f}."
     )
     return AnalysisResult(
         analysis_type="reliability",
-        analysis_label="Scale Reliability (Cronbach's α)",
+        analysis_label="Scale Reliability (Cronbach's α & McDonald's ω)",
         category="standard",
         dataset_name=ds.name,
         n_used=n_used,
@@ -1886,7 +1999,7 @@ def run_reliability(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         narrative=narrative,
         plot_data={
             "type": "bar",
-            "title": f"Corrected Item-Total Correlations (Cronbach's α = {alpha_val:.3f})",
+            "title": f"Corrected Item-Total Correlations (α = {alpha_val:.3f}" + (f", ω = {omega_val:.3f})" if math.isfinite(omega_val) else ")"),
             "y_label": "Corrected Item-Total r",
             "bars": citc_bars,
             "y_lim": [0.0, 1.0],

@@ -1,6 +1,7 @@
 /** Analyze Pillar workbench controller (M1 Data + M2 Standard + M3 GLMs + M4 Generalized). */
 
 import {
+  addDatasetTransform,
   deleteDataset,
   downloadAnalysisPlot,
   downloadAnalysisReport,
@@ -10,6 +11,8 @@ import {
   fetchDatasets,
   fetchDatasetSummary,
   loadSampleDataset,
+  removeDatasetTransform,
+  resetDatasetTransforms,
   runAnalyzeModel,
   uploadDatasetFile,
 } from "../api.js";
@@ -57,6 +60,8 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
     catalog: [],
     dataset: null,
     activeTableTab: "html",
+    activePlotKind: "primary",
+    activePrepTab: "filter",
     lastPayload: null,
     lastBundle: null,
   };
@@ -69,6 +74,12 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
   const dsUploadErr = document.getElementById("ds-upload-error");
   const analyzeErr = document.getElementById("analyze-error");
   const inspector = document.getElementById("dataset-inspector");
+  const prepDrawer = document.getElementById("dataset-prep-drawer");
+  const prepFormBody = document.getElementById("prep-form-body");
+  const prepStepsList = document.getElementById("prep-steps-list");
+  const prepErr = document.getElementById("prep-error");
+  const prepCountBadge = document.getElementById("prep-count-badge");
+  const prepResetAllBtn = document.getElementById("prep-reset-all-btn");
 
   // Populate grouped catalog dropdown
   state.catalog = await fetchAnalyzeCatalog();
@@ -174,7 +185,19 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
   function renderDatasetBar(summary) {
     state.dataset = summary;
     dsName.textContent = summary.name;
-    dsMeta.textContent = ` · ${summary.n_rows.toLocaleString()} rows × ${summary.n_cols} columns (${summary.source_format.toUpperCase()})`;
+    const rawN = summary.raw_n_rows || summary.n_rows;
+    const rowNote = rawN !== summary.n_rows ? `${summary.n_rows.toLocaleString()} / ${rawN.toLocaleString()} rows (filtered)` : `${summary.n_rows.toLocaleString()} rows`;
+    dsMeta.textContent = ` · ${rowNote} × ${summary.n_cols} columns (${summary.source_format.toUpperCase()})`;
+
+    // Data Prep badge & steps
+    const steps = summary.transforms || [];
+    if (prepCountBadge) {
+      prepCountBadge.textContent = String(steps.length);
+      prepCountBadge.classList.toggle("hidden", steps.length === 0);
+    }
+    if (prepResetAllBtn) prepResetAllBtn.classList.toggle("hidden", steps.length === 0);
+    renderPrepForm();
+    renderPrepSteps();
 
     // Variables inspector table (including measurement level & SPSS/Stata value labels)
     const varRows = summary.variables
@@ -367,6 +390,39 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
       const scaleCols = numCols.filter((c) => c.startsWith("scale_"));
       const defItems = new Set(scaleCols.length >= 2 ? scaleCols : numCols.slice(0, 4));
       htmlParts.push(makeCheckPills("items", "Scale Items (≥ 2 numeric columns)", numCols, defItems));
+    } else if (type === "efa_pca") {
+      const scaleCols = numCols.filter((c) => c.startsWith("scale_"));
+      const defItems = new Set(scaleCols.length >= 3 ? scaleCols : numCols.slice(0, 5));
+      htmlParts.push(makeCheckPills("items", "Numeric Variables / Scale Items (≥ 3)", numCols, defItems));
+      htmlParts.push(`
+        <div class="field-row">
+          ${makeSelectField("opt_extraction", "Extraction Method", [
+            { value: "pca", label: "Principal Components (PCA)" },
+            { value: "efa", label: "Principal Axis Factoring (EFA)" },
+          ], "pca")}
+          ${makeSelectField("opt_rotation", "Rotation", [
+            { value: "varimax", label: "Varimax (Orthogonal)" },
+            { value: "none", label: "Unrotated" },
+          ], "varimax")}
+        </div>
+        <div class="field">
+          <label for="opt_n_factors">Number of Factors (blank = Kaiser λ &gt; 1)</label>
+          <input id="opt_n_factors" type="number" step="1" min="1" max="20" placeholder="Auto (Kaiser criterion)" />
+        </div>`);
+    } else if (type === "survival_km") {
+      htmlParts.push(makeSelectField("opt_duration_var", "Time / Duration Variable (≥ 0)", numCols, pickDefault(["followup_days", "time", "age"], numCols)));
+      htmlParts.push(makeSelectField("opt_event_var", "Event Indicator (0 = Censored, 1 = Event)", numCols, pickDefault(["event_occurred", "remission", "binary_success"], numCols)));
+      htmlParts.push(
+        makeSelectField("opt_group_var", "Optional Grouping Factor (Log-Rank Test)", catCols, pickDefault(["treatment", "group", "site"], catCols), true, "— None (Overall Cohort Curve) —")
+      );
+    } else if (type === "cox_ph") {
+      htmlParts.push(makeSelectField("opt_duration_var", "Time / Duration Variable (≥ 0)", numCols, pickDefault(["followup_days", "time", "age"], numCols)));
+      htmlParts.push(makeSelectField("opt_event_var", "Event Indicator (0 = Censored, 1 = Event)", numCols, pickDefault(["event_occurred", "remission", "binary_success"], numCols)));
+      const predPool = cols.filter((c) => !c.endsWith("_id") && c !== "followup_days" && c !== "event_occurred");
+      const defPreds = new Set(["treatment", "age", "baseline_score", "group"].filter((c) => predPool.includes(c)).slice(0, 3));
+      htmlParts.push(makeCheckPills("predictors", "Covariates / Predictors", predPool, defPreds));
+      pushForceCategorical();
+      htmlParts.push(`<div class="field"><label class="checkbox-inline"><input type="checkbox" id="opt_interactions" /> Include interactions</label></div>`);
     } else if (type === "anova") {
       htmlParts.push(makeSelectField("opt_outcome", "Dependent Variable", numCols, pickDefault(["post_score", "outcome"], numCols)));
       const defFact = new Set([pickDefault(["treatment", "group"], catCols)].filter(Boolean));
@@ -543,10 +599,198 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
         <div class="field"><label class="checkbox-inline"><input type="checkbox" id="opt_interactions" /> Include interactions</label></div>`);
     }
 
+    if (["ols", "robust_lm", "quantile_reg", "wls", "mixed_lm", "glm", "ordinal_reg", "multinomial_logit", "zero_inflated", "gee", "cox_ph"].includes(type)) {
+      htmlParts.push(`<div id="reference-levels-box" class="subpanel hidden"></div>`);
+    }
+
     dynamicFields.innerHTML = htmlParts.join("");
     renderDefineGroupsPicker();
     syncGlmExtras();
     syncRoleExclusions();
+    renderReferenceLevelsPicker();
+  }
+
+  function renderPrepForm() {
+    if (!prepFormBody || !state.dataset) return;
+    const cols = allCols();
+    const numCols = getNumericCols();
+    const tab = state.activePrepTab;
+
+    if (tab === "filter") {
+      prepFormBody.innerHTML = `
+        <div class="prep-form-grid">
+          ${makeSelectField("prep_col", "Column", cols, cols[0] || "")}
+          ${makeSelectField("prep_op", "Condition", [
+            { value: "==", label: "equals (=)" },
+            { value: "!=", label: "not equals (≠)" },
+            { value: ">", label: "greater than (>)" },
+            { value: ">=", label: "at least (≥)" },
+            { value: "<", label: "less than (<)" },
+            { value: "<=", label: "at most (≤)" },
+            { value: "in", label: "in list (comma-sep)" },
+            { value: "not_in", label: "not in list (comma-sep)" },
+            { value: "notna", label: "is not missing" },
+            { value: "isna", label: "is missing" },
+          ], ">=")}
+          <div class="field" id="prep-val-wrap">
+            <label for="prep_val">Value</label>
+            <input id="prep_val" type="text" placeholder="e.g., 18 or Urban" />
+          </div>
+          <div class="field">
+            <button type="button" class="btn btn-primary btn-sm" id="prep-apply-btn">Add Filter Step</button>
+          </div>
+        </div>`;
+    } else if (tab === "compute") {
+      prepFormBody.innerHTML = `
+        <div class="prep-form-grid">
+          <div class="field">
+            <label for="prep_new_col">New Column Name</label>
+            <input id="prep_new_col" type="text" placeholder="e.g., sat_mean or log_cost" />
+          </div>
+          ${makeSelectField("prep_formula", "Operation", [
+            { value: "mean_score", label: "Composite Mean Score (multi-col)" },
+            { value: "sum_score", label: "Composite Sum Score (multi-col)" },
+            { value: "reverse_code", label: "Reverse-Code Likert Item" },
+            { value: "log1p", label: "Log transform: ln(x + 1)" },
+            { value: "log", label: "Natural log: ln(x)" },
+            { value: "sqrt", label: "Square root: √x" },
+            { value: "zscore", label: "Standardize (z-score)" },
+            { value: "center", label: "Mean-center (x − M)" },
+            { value: "diff", label: "Difference (Col 1 − Col 2)" },
+            { value: "ratio", label: "Ratio (Col 1 / Col 2)" },
+          ], "mean_score")}
+          <div class="field">
+            <button type="button" class="btn btn-primary btn-sm" id="prep-apply-btn">Add Compute Step</button>
+          </div>
+        </div>
+        <div id="prep-compute-sub" style="margin-top:8px;"></div>`;
+      renderComputeSubfields();
+    } else if (tab === "missing_values") {
+      prepFormBody.innerHTML = `
+        <div class="prep-form-grid">
+          <div class="field">
+            <label for="prep_missing_codes">Sentinel Codes (comma-separated)</label>
+            <input id="prep_missing_codes" type="text" value="-99, 999" placeholder="e.g., -99, 999, N/A" />
+          </div>
+          <div class="field">
+            <button type="button" class="btn btn-primary btn-sm" id="prep-apply-btn">Mark as Missing</button>
+          </div>
+        </div>
+        <div style="margin-top:8px;">${makeCheckPills("prep_cols", "Apply to Columns", cols, new Set(cols.slice(0, 2)))}</div>`;
+    } else if (tab === "recode") {
+      prepFormBody.innerHTML = `
+        <div class="prep-form-grid">
+          ${makeSelectField("prep_col", "Source Column", cols, cols[0] || "")}
+          <div class="field">
+            <label for="prep_new_col">Target Column (blank = overwrite)</label>
+            <input id="prep_new_col" type="text" placeholder="Optional new column" />
+          </div>
+          <div class="field">
+            <label for="prep_mapping">Mapping (old=new, comma-separated)</label>
+            <input id="prep_mapping" type="text" placeholder="e.g., Drug_Low=Active, Drug_High=Active" />
+          </div>
+          <div class="field">
+            <button type="button" class="btn btn-primary btn-sm" id="prep-apply-btn">Add Recode Step</button>
+          </div>
+        </div>`;
+    }
+  }
+
+  function renderComputeSubfields() {
+    const sub = document.getElementById("prep-compute-sub");
+    if (!sub || !state.dataset) return;
+    const numCols = getNumericCols();
+    const kind = valOf("prep_formula") || "mean_score";
+    if (kind === "mean_score" || kind === "sum_score") {
+      const defItems = new Set(numCols.filter((c) => c.startsWith("scale_")).slice(0, 5));
+      sub.innerHTML = makeCheckPills("prep_cols", "Columns to Combine (≥ 2)", numCols, defItems.size >= 2 ? defItems : new Set(numCols.slice(0, 2)));
+    } else if (kind === "diff" || kind === "ratio") {
+      sub.innerHTML = `
+        <div class="field-row">
+          ${makeSelectField("prep_col_a", "First Column", numCols, numCols[0] || "")}
+          ${makeSelectField("prep_col_b", "Second Column", numCols, numCols[1] || numCols[0] || "")}
+        </div>`;
+    } else if (kind === "reverse_code") {
+      sub.innerHTML = `
+        <div class="prep-form-grid">
+          ${makeSelectField("prep_col", "Source Column", numCols, numCols[0] || "")}
+          <div class="field"><label for="prep_smin">Scale Min (blank=auto)</label><input id="prep_smin" type="number" step="1" placeholder="1" /></div>
+          <div class="field"><label for="prep_smax">Scale Max (blank=auto)</label><input id="prep_smax" type="number" step="1" placeholder="5" /></div>
+        </div>`;
+    } else {
+      sub.innerHTML = makeSelectField("prep_col", "Source Numeric Column", numCols, numCols[0] || "");
+    }
+  }
+
+  function renderPrepSteps() {
+    if (!prepStepsList || !state.dataset) return;
+    const steps = state.dataset.transforms || [];
+    if (!steps.length) {
+      prepStepsList.innerHTML = '<p class="muted small">No active Data Prep steps — analyzing raw dataset.</p>';
+      return;
+    }
+    prepStepsList.innerHTML = steps
+      .map(
+        (s, idx) => `
+        <div class="prep-step-chip">
+          <span><strong>#${idx + 1}</strong> ${escapeHtml(s.description || s.op)}</span>
+          <button type="button" class="btn btn-ghost btn-sm" data-remove-prep="${idx}">Remove</button>
+        </div>`
+      )
+      .join("");
+  }
+
+  function renderReferenceLevelsPicker() {
+    const box = document.getElementById("reference-levels-box");
+    if (!box || !state.dataset) return;
+    const type = analysisSelect.value;
+    const forcedCats = new Set(checkedValues("categorical_predictors"));
+    const selectedPreds = checkedValues("predictors");
+    const catTargets = [];
+
+    if (type === "multinomial_logit") {
+      const out = valOf("opt_outcome");
+      if (out) catTargets.push({ col: out, role: "Outcome Ref" });
+    }
+    for (const p of selectedPreds) {
+      const v = state.dataset.variables.find((x) => x.name === p);
+      if (!v) continue;
+      const isCat = forcedCats.has(p) || v.inferred_type === "categorical" || (v.inferred_type === "binary" && !/^(int|float|uint)/i.test(v.dtype));
+      if (isCat && v.levels && v.levels.length >= 2) {
+        catTargets.push({ col: p, role: "Ref" });
+      }
+    }
+
+    if (!catTargets.length) {
+      box.innerHTML = "";
+      box.classList.add("hidden");
+      return;
+    }
+
+    const prevMap = {};
+    box.querySelectorAll("select[data-ref-col]").forEach((sel) => {
+      prevMap[sel.dataset.refCol] = sel.value;
+    });
+
+    const selectsHtml = catTargets
+      .map(({ col, role }) => {
+        const v = state.dataset.variables.find((x) => x.name === col);
+        const levels = v?.levels || [];
+        const vLabels = v?.value_labels || {};
+        const cur = prevMap[col] || "";
+        const opts = [
+          `<option value="">Auto (${escapeHtml(levels[0] || "")})</option>`,
+          ...levels.map((lv) => {
+            const lbl = vLabels[lv] ? `${vLabels[lv]} (${lv})` : lv;
+            return `<option value="${escapeHtml(lv)}" ${lv === cur ? "selected" : ""}>${escapeHtml(lbl)}</option>`;
+          }),
+        ].join("");
+        return `<div class="field"><label>${escapeHtml(col)} (${role})</label><select data-ref-col="${escapeHtml(col)}">${opts}</select></div>`;
+      })
+      .join("");
+
+    box.innerHTML = `<div class="label-between"><strong class="small">Reference Categories (optional)</strong></div><div class="ref-levels-grid">${selectsHtml}</div>`;
+    box.classList.remove("hidden");
   }
 
   function syncGlmExtras() {
@@ -808,6 +1052,18 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
     if (valOf("opt_ordinal_link")) payload.ordinal_link = valOf("opt_ordinal_link");
     if (valOf("opt_zi_dist")) payload.zero_inflated_dist = valOf("opt_zi_dist");
     if (valOf("opt_gee_cov")) payload.gee_cov_struct = valOf("opt_gee_cov");
+    if (valOf("opt_extraction")) payload.extraction = valOf("opt_extraction");
+    if (valOf("opt_rotation")) payload.rotation = valOf("opt_rotation");
+    const nFac = valOf("opt_n_factors");
+    if (nFac !== null && nFac !== "") payload.n_factors = parseInt(nFac, 10);
+    if (valOf("opt_duration_var")) payload.duration_var = valOf("opt_duration_var");
+    if (valOf("opt_event_var")) payload.event_var = valOf("opt_event_var");
+
+    const refLevels = {};
+    dynamicFields.querySelectorAll("select[data-ref-col]").forEach((sel) => {
+      if (sel.value) refLevels[sel.dataset.refCol] = sel.value;
+    });
+    if (Object.keys(refLevels).length) payload.reference_levels = refLevels;
 
     return payload;
   }
@@ -875,17 +1131,21 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
       assumpCard.classList.add("hidden");
     }
 
-    // Plot preview
+    // Plot preview (Primary + optional Diagnostics / Distribution toggle)
     const plotCard = document.getElementById("analyze-plot-card");
     const plotBox = document.getElementById("analyze-plot-box");
-    if (result.plot_data) {
+    const plotKindPills = document.getElementById("analyze-plot-kind-pills");
+    state.activePlotKind = "primary";
+    if (plotKindPills) {
+      const hasDiag = Boolean(result.diagnostic_plot_data);
+      plotKindPills.classList.toggle("hidden", !hasDiag);
+      plotKindPills.querySelectorAll("[data-plot-kind]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.plotKind === "primary");
+      });
+    }
+    if (result.plot_data || result.diagnostic_plot_data) {
       plotCard.classList.remove("hidden");
-      plotBox.innerHTML = '<p class="muted">Rendering publication figure…</p>';
-      try {
-        plotBox.innerHTML = await fetchAnalysisPlotSvgText(payload);
-      } catch (err) {
-        plotBox.innerHTML = `<p class="alert alert-error">${escapeHtml(err.message)}</p>`;
-      }
+      await refreshAnalyzePlotPreview();
     } else {
       plotCard.classList.add("hidden");
     }
@@ -895,6 +1155,17 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
     document.getElementById("analyze-table-html").innerHTML = tables.html;
     document.getElementById("analyze-table-markdown").textContent = tables.markdown;
     document.getElementById("analyze-table-latex").textContent = tables.latex;
+  }
+
+  async function refreshAnalyzePlotPreview() {
+    const plotBox = document.getElementById("analyze-plot-box");
+    if (!state.lastPayload || !plotBox) return;
+    plotBox.innerHTML = '<p class="muted">Rendering publication figure…</p>';
+    try {
+      plotBox.innerHTML = await fetchAnalysisPlotSvgText(state.lastPayload, { plot_kind: state.activePlotKind });
+    } catch (err) {
+      plotBox.innerHTML = `<p class="alert alert-error">${escapeHtml(err.message)}</p>`;
+    }
   }
 
   async function executeCurrent() {
@@ -929,10 +1200,11 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
       syncGlmExtras();
     } else if (
       e.target.matches(
-        "#opt_outcome, #opt_cluster_var, #opt_time_var, #opt_between_var, #opt_offset_var, #opt_layer_var, #opt_var1, #opt_var2, #opt_group_level_1, #opt_group_level_2, input[name='categorical_predictors'], input[name='blocking_factors'], input[name='outcomes']"
+        "#opt_outcome, #opt_cluster_var, #opt_time_var, #opt_between_var, #opt_offset_var, #opt_layer_var, #opt_var1, #opt_var2, #opt_group_level_1, #opt_group_level_2, input[name='predictors'], input[name='categorical_predictors'], input[name='blocking_factors'], input[name='outcomes']"
       )
     ) {
       syncRoleExclusions();
+      renderReferenceLevelsPicker();
     }
   });
 
@@ -958,6 +1230,130 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
 
   document.getElementById("toggle-inspector-btn").addEventListener("click", () => {
     inspector.classList.toggle("hidden");
+  });
+
+  document.getElementById("toggle-prep-btn")?.addEventListener("click", () => {
+    if (prepDrawer) prepDrawer.classList.toggle("hidden");
+  });
+
+  document.querySelectorAll("[data-prep-tab]").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      document.querySelectorAll("[data-prep-tab]").forEach((p) => p.classList.remove("active"));
+      pill.classList.add("active");
+      state.activePrepTab = pill.dataset.prepTab;
+      if (prepErr) prepErr.classList.add("hidden");
+      renderPrepForm();
+    });
+  });
+
+  prepFormBody?.addEventListener("change", (e) => {
+    if (e.target.matches("#prep_formula")) {
+      renderComputeSubfields();
+    } else if (e.target.matches("#prep_op")) {
+      const wrap = document.getElementById("prep-val-wrap");
+      if (wrap) wrap.classList.toggle("hidden", ["notna", "isna"].includes(e.target.value));
+    }
+  });
+
+  prepFormBody?.addEventListener("click", async (e) => {
+    if (!e.target.matches("#prep-apply-btn") || !state.dataset) return;
+    prepErr.classList.add("hidden");
+    const tab = state.activePrepTab;
+    let step = { op: tab };
+    try {
+      if (tab === "filter") {
+        const op = valOf("prep_op");
+        const rawVal = valOf("prep_val") || "";
+        step = { op: "filter", column: valOf("prep_col"), operator: op };
+        if (op === "in" || op === "not_in") {
+          step.values = rawVal.split(",").map((s) => s.trim()).filter(Boolean);
+        } else if (op !== "notna" && op !== "isna") {
+          step.value = rawVal.trim();
+        }
+      } else if (tab === "compute") {
+        const kind = valOf("prep_formula");
+        step = { op: "compute", new_column: (valOf("prep_new_col") || "").trim(), formula_kind: kind };
+        if (kind === "mean_score" || kind === "sum_score") {
+          step.columns = Array.from(prepFormBody.querySelectorAll('input[name="prep_cols"]:checked')).map((el) => el.value);
+        } else if (kind === "diff" || kind === "ratio") {
+          step.columns = [valOf("prep_col_a"), valOf("prep_col_b")].filter(Boolean);
+        } else {
+          step.column = valOf("prep_col");
+          if (kind === "reverse_code") {
+            const smin = valOf("prep_smin");
+            const smax = valOf("prep_smax");
+            if (smin !== null && smin !== "") step.scale_min = parseFloat(smin);
+            if (smax !== null && smax !== "") step.scale_max = parseFloat(smax);
+          }
+        }
+      } else if (tab === "missing_values") {
+        step = {
+          op: "missing_values",
+          columns: Array.from(prepFormBody.querySelectorAll('input[name="prep_cols"]:checked')).map((el) => el.value),
+          values: (valOf("prep_missing_codes") || "").split(",").map((s) => s.trim()).filter(Boolean),
+        };
+      } else if (tab === "recode") {
+        const mapStr = (valOf("prep_mapping") || "").trim();
+        const mapping = {};
+        for (const pair of mapStr.split(",")) {
+          const idx = pair.indexOf("=");
+          if (idx > 0) {
+            const k = pair.slice(0, idx).trim();
+            const v = pair.slice(idx + 1).trim();
+            if (k !== "") mapping[k] = v;
+          }
+        }
+        step = {
+          op: "recode",
+          column: valOf("prep_col"),
+          new_column: (valOf("prep_new_col") || "").trim() || null,
+          mapping,
+        };
+      }
+      const updated = await addDatasetTransform(state.dataset.dataset_id, step);
+      await refreshDatasetDropdown(updated.dataset_id);
+      renderDatasetBar(updated);
+    } catch (err) {
+      prepErr.textContent = err.message;
+      prepErr.classList.remove("hidden");
+    }
+  });
+
+  prepStepsList?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-remove-prep]");
+    if (!btn || !state.dataset) return;
+    prepErr.classList.add("hidden");
+    try {
+      const idx = parseInt(btn.dataset.removePrep, 10);
+      const updated = await removeDatasetTransform(state.dataset.dataset_id, idx);
+      await refreshDatasetDropdown(updated.dataset_id);
+      renderDatasetBar(updated);
+    } catch (err) {
+      prepErr.textContent = err.message;
+      prepErr.classList.remove("hidden");
+    }
+  });
+
+  prepResetAllBtn?.addEventListener("click", async () => {
+    if (!state.dataset) return;
+    prepErr.classList.add("hidden");
+    try {
+      const updated = await resetDatasetTransforms(state.dataset.dataset_id);
+      await refreshDatasetDropdown(updated.dataset_id);
+      renderDatasetBar(updated);
+    } catch (err) {
+      prepErr.textContent = err.message;
+      prepErr.classList.remove("hidden");
+    }
+  });
+
+  document.querySelectorAll("[data-plot-kind]").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      document.querySelectorAll("[data-plot-kind]").forEach((p) => p.classList.remove("active"));
+      pill.classList.add("active");
+      state.activePlotKind = pill.dataset.plotKind;
+      refreshAnalyzePlotPreview();
+    });
   });
 
   document.getElementById("dataset-file-input").addEventListener("change", async (e) => {
@@ -1103,10 +1499,10 @@ export async function initAnalyzeWorkbench({ onResultUpdated, onSendToDesign, on
 
   // Export & Design bridge buttons
   document.getElementById("analyze-dl-svg").addEventListener("click", () => {
-    if (state.lastPayload) downloadAnalysisPlot(state.lastPayload, "svg");
+    if (state.lastPayload) downloadAnalysisPlot(state.lastPayload, "svg", { plot_kind: state.activePlotKind });
   });
   document.getElementById("analyze-dl-png").addEventListener("click", () => {
-    if (state.lastPayload) downloadAnalysisPlot(state.lastPayload, "png", 300);
+    if (state.lastPayload) downloadAnalysisPlot(state.lastPayload, "png", { dpi: 300, plot_kind: state.activePlotKind });
   });
   document.getElementById("analyze-dl-html").addEventListener("click", () => {
     if (state.lastPayload) downloadAnalysisReport(state.lastPayload, "html");

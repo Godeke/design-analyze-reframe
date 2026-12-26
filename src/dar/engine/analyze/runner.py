@@ -24,6 +24,7 @@ from dar.engine.analyze.glm_generalized import (
     run_zero_inflated,
 )
 from dar.engine.analyze.models import AnalysisResult, AnalyzeRequest
+from dar.engine.analyze.psychometrics import run_efa_pca
 from dar.engine.analyze.standard import (
     run_chi_square,
     run_correlation,
@@ -37,6 +38,7 @@ from dar.engine.analyze.standard import (
     run_t_paired,
     run_wilcoxon,
 )
+from dar.engine.analyze.survival import run_cox_ph, run_survival_km
 
 Handler = Callable[[StoredDataset, AnalyzeRequest], AnalysisResult]
 
@@ -53,6 +55,8 @@ HANDLERS: dict[str, Handler] = {
     "correlation": run_correlation,
     "chi_square": run_chi_square,
     "reliability": run_reliability,
+    "efa_pca": run_efa_pca,
+    "survival_km": run_survival_km,
     # M3 General Linear Models (Standard & Esoteric)
     "ols": run_ols,
     "anova": run_anova_ancova,
@@ -68,6 +72,7 @@ HANDLERS: dict[str, Handler] = {
     "multinomial_logit": run_multinomial_logit,
     "zero_inflated": run_zero_inflated,
     "gee": run_gee,
+    "cox_ph": run_cox_ph,
 }
 
 ANALYSIS_CATALOG: list[dict[str, Any]] = [
@@ -82,7 +87,10 @@ ANALYSIS_CATALOG: list[dict[str, Any]] = [
     {"id": "kruskal_wallis", "label": "Kruskal–Wallis H + Dunn Post-Hoc", "group": "Standard & Non-Parametric"},
     {"id": "correlation", "label": "Correlation (Pearson / Spearman / Kendall)", "group": "Standard & Non-Parametric"},
     {"id": "chi_square", "label": "Chi-Square & Fisher's Exact Test", "group": "Standard & Non-Parametric"},
-    {"id": "reliability", "label": "Scale Reliability (Cronbach's α)", "group": "Standard & Non-Parametric"},
+    {"id": "reliability", "label": "Scale Reliability (Cronbach's α & McDonald's ω)", "group": "Standard & Non-Parametric"},
+    {"id": "efa_pca", "label": "Factor Analysis (EFA) & Principal Components (PCA)", "group": "Psychometrics & Survival"},
+    {"id": "survival_km", "label": "Kaplan–Meier Survival Curve & Log-Rank Test", "group": "Psychometrics & Survival"},
+    {"id": "cox_ph", "label": "Cox Proportional Hazards Regression (Hazard Ratios)", "group": "Psychometrics & Survival"},
     # General Linear Models
     {"id": "ols", "label": "OLS Multiple Linear Regression", "group": "General Linear Models"},
     {"id": "anova", "label": "One-Way / Factorial ANOVA & ANCOVA (Type I/II/III + EMMs)", "group": "General Linear Models"},

@@ -15,7 +15,8 @@ from dar.engine.analyze.datasets import (
     normalize_session_id,
     summarize_dataset,
 )
-from dar.engine.analyze.models import AnalysisResult, AnalyzeRequest, DatasetSummary
+from dar.engine.analyze.models import AnalysisResult, AnalyzeRequest, DatasetSummary, DataTransform
+from dar.engine.analyze.prep import apply_transforms
 from dar.engine.analyze.runner import ANALYSIS_CATALOG, run_analysis
 from dar.engine.review.tables import render_analysis_tables
 
@@ -131,6 +132,69 @@ def delete_dataset(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     DATASET_STORE.delete(dataset_id, session_id=sid)
     return {"status": "deleted", "dataset_id": dataset_id}
+
+
+@router.post("/datasets/{dataset_id}/transforms", response_model=DatasetSummary)
+def add_dataset_transform(
+    dataset_id: str,
+    step: DataTransform,
+    x_dar_session: str | None = Header(default=None, alias="X-DAR-Session"),
+) -> DatasetSummary:
+    """Append a non-destructive Data Preparation step (filter, compute, missing_values, recode)."""
+    sid = normalize_session_id(x_dar_session)
+    try:
+        ds = DATASET_STORE.get(dataset_id, session_id=sid)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    try:
+        raw_df = ds.raw_df if ds.raw_df is not None else ds.df
+        new_df, resolved = apply_transforms(raw_df, [*ds.transforms, step])
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    ds.df = new_df
+    ds.transforms = resolved
+    return summarize_dataset(ds)
+
+
+@router.delete("/datasets/{dataset_id}/transforms/{step_index}", response_model=DatasetSummary)
+def remove_dataset_transform(
+    dataset_id: str,
+    step_index: int,
+    x_dar_session: str | None = Header(default=None, alias="X-DAR-Session"),
+) -> DatasetSummary:
+    """Remove one transform step by index and re-materialize the dataset cleanly from raw_df."""
+    sid = normalize_session_id(x_dar_session)
+    try:
+        ds = DATASET_STORE.get(dataset_id, session_id=sid)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if step_index < 0 or step_index >= len(ds.transforms):
+        raise HTTPException(status_code=404, detail=f"Transform step index {step_index} out of range.")
+    remaining = [s for i, s in enumerate(ds.transforms) if i != step_index]
+    try:
+        raw_df = ds.raw_df if ds.raw_df is not None else ds.df
+        new_df, resolved = apply_transforms(raw_df, remaining)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    ds.df = new_df
+    ds.transforms = resolved
+    return summarize_dataset(ds)
+
+
+@router.delete("/datasets/{dataset_id}/transforms", response_model=DatasetSummary)
+def reset_dataset_transforms(
+    dataset_id: str,
+    x_dar_session: str | None = Header(default=None, alias="X-DAR-Session"),
+) -> DatasetSummary:
+    """Clear all Data Preparation transforms and restore the original raw dataset."""
+    sid = normalize_session_id(x_dar_session)
+    try:
+        ds = DATASET_STORE.get(dataset_id, session_id=sid)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    ds.df = ds.raw_df.copy() if ds.raw_df is not None else ds.df
+    ds.transforms = []
+    return summarize_dataset(ds)
 
 
 @router.post("/run", response_model=AnalyzeBundleResponse)

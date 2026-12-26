@@ -20,6 +20,7 @@ function sessionHeaders(extra = {}) {
 function buildPlotQuery(fmt, opts = {}) {
   const params = new URLSearchParams({ format: fmt });
   if (opts.dpi) params.set("dpi", String(opts.dpi));
+  if (opts.plot_kind) params.set("plot_kind", opts.plot_kind);
   if (opts.title) params.set("title", opts.title);
   if (opts.x_label) params.set("x_label", opts.x_label);
   if (opts.y_label) params.set("y_label", opts.y_label);
@@ -115,6 +116,31 @@ export async function fetchDatasetSummary(datasetId) {
 
 export async function deleteDataset(datasetId) {
   const resp = await fetch(`/api/analyze/datasets/${encodeURIComponent(datasetId)}`, {
+    method: "DELETE",
+    headers: sessionHeaders(),
+  });
+  return handleJson(resp);
+}
+
+export async function addDatasetTransform(datasetId, step) {
+  const resp = await fetch(`/api/analyze/datasets/${encodeURIComponent(datasetId)}/transforms`, {
+    method: "POST",
+    headers: sessionHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(step),
+  });
+  return handleJson(resp);
+}
+
+export async function removeDatasetTransform(datasetId, stepIndex) {
+  const resp = await fetch(`/api/analyze/datasets/${encodeURIComponent(datasetId)}/transforms/${stepIndex}`, {
+    method: "DELETE",
+    headers: sessionHeaders(),
+  });
+  return handleJson(resp);
+}
+
+export async function resetDatasetTransforms(datasetId) {
+  const resp = await fetch(`/api/analyze/datasets/${encodeURIComponent(datasetId)}/transforms`, {
     method: "DELETE",
     headers: sessionHeaders(),
   });

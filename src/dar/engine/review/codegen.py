@@ -30,7 +30,12 @@ print(tables.markdown)
 '''
 
 
-def generate_analyze_python_script(req: AnalyzeRequest, dataset_name: str, source_format: str) -> str:
+def generate_analyze_python_script(
+    req: AnalyzeRequest,
+    dataset_name: str,
+    source_format: str,
+    transforms: list | None = None,
+) -> str:
     """Return a clean, self-contained Python script reproducing an Analyze model run."""
     payload = req.model_dump(mode="json", exclude_defaults=True)
     payload["dataset_id"] = req.dataset_id
@@ -51,9 +56,21 @@ def generate_analyze_python_script(req: AnalyzeRequest, dataset_name: str, sourc
             "ds = load_dataset_from_bytes(data_path.name, data_path.read_bytes())"
         )
 
+    prep_block = ""
+    if transforms:
+        t_dicts = [t.model_dump(mode="json", exclude_defaults=True) for t in transforms]
+        t_fmt = pprint.pformat(t_dicts, indent=4, sort_dicts=False)
+        prep_block = (
+            "\nfrom dar.engine.analyze.models import DataTransform\n"
+            "from dar.engine.analyze.prep import apply_transforms\n\n"
+            f"transforms = [DataTransform(**step) for step in {t_fmt}]\n"
+            "ds.df, ds.transforms = apply_transforms(ds.raw_df, transforms)\n"
+        )
+
     return f'''"""Reproducible Statistical Analysis Script (Design-Analyze-Review)."""
 
 {load_block}
+{prep_block}
 from dar.engine.analyze.models import AnalyzeRequest
 from dar.engine.analyze.runner import run_analysis
 from dar.engine.review.tables import render_analysis_tables

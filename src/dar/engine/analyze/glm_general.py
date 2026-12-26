@@ -60,6 +60,96 @@ def _coef_plot_data(title: str, terms: list[str], ests: list[float], lows: list[
     }
 
 
+def _regression_diag_plot(
+    title: str,
+    fitted: np.ndarray,
+    resid: np.ndarray,
+    cooks_d: np.ndarray | None = None,
+) -> dict[str, Any] | None:
+    """Build Residuals vs. Fitted + Normal Q-Q diagnostic payload with high Cook's D highlighting."""
+    f_arr = np.asarray(fitted, dtype=float)
+    r_arr = np.asarray(resid, dtype=float)
+    mask = np.isfinite(f_arr) & np.isfinite(r_arr)
+    f_arr, r_arr = f_arr[mask], r_arr[mask]
+    n = len(f_arr)
+    if n < 4:
+        return None
+    r_sd = float(np.std(r_arr, ddof=1))
+    std_r = (r_arr - float(np.mean(r_arr))) / r_sd if r_sd > 0 else np.zeros_like(r_arr)
+
+    infl_mask = np.zeros(n, dtype=bool)
+    if cooks_d is not None:
+        c_arr = np.asarray(cooks_d, dtype=float)[mask]
+        thresh = 4.0 / max(n, 1)
+        infl_mask = np.isfinite(c_arr) & (c_arr > thresh)
+
+    # Cap plotted points at 400 while always keeping influential points
+    if n > 400:
+        infl_idx = np.where(infl_mask)[0]
+        other_idx = np.where(~infl_mask)[0]
+        keep_n = max(1, 400 - len(infl_idx))
+        sampled = other_idx[np.linspace(0, len(other_idx) - 1, min(len(other_idx), keep_n), dtype=int)]
+        keep = np.sort(np.concatenate([infl_idx, sampled]))
+    else:
+        keep = np.arange(n)
+
+    kept_infl = [int(i) for i, orig_i in enumerate(keep) if infl_mask[orig_i]]
+    return {
+        "type": "regression_diagnostics",
+        "title": title,
+        "fitted": [round(float(f_arr[i]), 4) for i in keep],
+        "resid": [round(float(r_arr[i]), 4) for i in keep],
+        "std_resid": [round(float(std_r[i]), 4) for i in keep],
+        "influential_idx": kept_infl[:30],
+    }
+
+
+def _interaction_plot_data(
+    sub: pd.DataFrame,
+    outcome: str,
+    fac_x: str,
+    fac_line: str,
+    value_labels: dict[str, dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Build 2-way Factorial ANOVA/ANCOVA cell means ± 95% CI interaction line plot payload."""
+    x_raw = sorted(sub[fac_x].dropna().unique().tolist(), key=lambda x: str(x))
+    line_raw = sorted(sub[fac_line].dropna().unique().tolist(), key=lambda x: str(x))
+    x_labels = [format_level_label(fac_x, lv, value_labels) for lv in x_raw]
+    series: list[dict[str, Any]] = []
+    for l_val in line_raw:
+        means, ci_lo, ci_hi = [], [], []
+        for x_val in x_raw:
+            arr = sub.loc[(sub[fac_x] == x_val) & (sub[fac_line] == l_val), outcome].to_numpy(dtype=float)
+            if len(arr) == 0:
+                means.append(float("nan"))
+                ci_lo.append(float("nan"))
+                ci_hi.append(float("nan"))
+            else:
+                m = float(np.mean(arr))
+                sd = float(np.std(arr, ddof=1)) if len(arr) > 1 else 0.0
+                ci_h = float(stats.t.ppf(0.975, len(arr) - 1) * sd / math.sqrt(len(arr))) if len(arr) > 1 else 0.0
+                means.append(round(m, 4))
+                ci_lo.append(round(m - ci_h, 4))
+                ci_hi.append(round(m + ci_h, 4))
+        series.append(
+            {
+                "name": format_level_label(fac_line, l_val, value_labels),
+                "means": means,
+                "ci_low": ci_lo,
+                "ci_high": ci_hi,
+            }
+        )
+    return {
+        "type": "interaction_plot",
+        "title": f"Interaction Profile: {outcome} by {fac_x} × {fac_line} (Mean ± 95% CI)",
+        "x_label": fac_x,
+        "y_label": outcome,
+        "legend_title": fac_line,
+        "x_levels": x_labels,
+        "series": series,
+    }
+
+
 def _games_howell(sub: pd.DataFrame, outcome: str, group_var: str, alpha: float = 0.05) -> ResultTable:
     """Exact Games-Howell unequal-variance pairwise post-hoc test using studentized range."""
     groups = [(str(k), g[outcome].to_numpy(dtype=float)) for k, g in sub.groupby(group_var, observed=False)]
@@ -137,7 +227,7 @@ def run_ols(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     if n_used <= len(req.predictors) + 2:
         raise ValueError("Insufficient complete observations to estimate OLS regression.")
 
-    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions)
+    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions, req.reference_levels)
     formula = f"{q(req.outcome)} ~ {rhs}"
     fit = smf.ols(formula, data=sub).fit()
 
@@ -245,6 +335,11 @@ def run_ols(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         effect_label=f"Observed f² = {f2_obs:.3f}",
         extra_params={"num_predictors": max(1, int(fit.df_model)), "tested_predictors": max(1, int(fit.df_model))},
     )
+    cooks_d = None
+    try:
+        cooks_d = fit.get_influence().cooks_distance[0]
+    except Exception:
+        pass
     return AnalysisResult(
         analysis_type="ols",
         analysis_label="Ordinary Least Squares (OLS) Regression",
@@ -257,6 +352,12 @@ def run_ols(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         assumptions=assumptions,
         narrative=narrative,
         plot_data=_coef_plot_data(f"OLS Regression Estimates: {req.outcome}", terms_clean, ests, lows, highs),
+        diagnostic_plot_data=_regression_diag_plot(
+            f"OLS Residual Diagnostics: {req.outcome}",
+            np.asarray(fit.fittedvalues, dtype=float),
+            resid,
+            cooks_d=cooks_d,
+        ),
         design_bridge=bridge,
     )
 
@@ -677,6 +778,36 @@ def run_anova_ancova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
             "title": f"{req.outcome} Group Means (95% CI) Across All Factors",
             "panels": factor_panels[:8],
         }
+
+    # Diagnostic / Interaction / Raincloud secondary figure
+    diag_plot: dict[str, Any] | None = None
+    if len(factors) >= 2 and req.include_interactions:
+        diag_plot = _interaction_plot_data(sub, req.outcome, factors[0], factors[1], ds.value_labels)
+    elif is_one_way:
+        rc_groups = []
+        for g_name, g_df in sub.groupby(factors[0], observed=False):
+            arr = g_df[req.outcome].to_numpy(dtype=float)
+            idx_s = np.linspace(0, len(arr) - 1, min(len(arr), 250), dtype=int) if len(arr) else []
+            rc_groups.append(
+                {
+                    "label": format_level_label(factors[0], g_name, ds.value_labels),
+                    "values": [round(float(arr[i]), 4) for i in idx_s],
+                    "n": int(len(arr)),
+                }
+            )
+        diag_plot = {
+            "type": "raincloud",
+            "title": f"Distribution (Raincloud): {req.outcome} by {factors[0]}",
+            "y_label": req.outcome,
+            "groups": rc_groups,
+        }
+    else:
+        diag_plot = _regression_diag_plot(
+            f"{label} Residual Diagnostics: {req.outcome}",
+            np.asarray(fit.fittedvalues, dtype=float),
+            np.asarray(fit.resid, dtype=float),
+        )
+
     return AnalysisResult(
         analysis_type="anova",
         analysis_label=f"{label} (Type {req.ss_type} SS)",
@@ -689,6 +820,7 @@ def run_anova_ancova(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         assumptions=assumptions,
         narrative=narrative,
         plot_data=plot_data,
+        diagnostic_plot_data=diag_plot,
         design_bridge=bridge,
     )
 
@@ -823,7 +955,7 @@ def run_mixed_lm(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     if n_clusters < 3:
         raise ValueError("MixedLM requires at least 3 distinct clusters/subjects.")
 
-    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions)
+    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions, req.reference_levels)
     formula = f"{q(req.outcome)} ~ {rhs}"
     re_formula = f"~{q(req.random_slope_var)}" if req.random_slope_var else "~1"
 
@@ -895,6 +1027,17 @@ def run_mixed_lm(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         f"The random-intercept variance was {var_intercept:.3f} (SD = {math.sqrt(max(var_intercept, 0)):.3f}) "
         f"and residual variance was {var_resid:.3f}, yielding an intraclass correlation of ICC = {icc:.3f}."
     )
+    total_sd = math.sqrt(max(var_intercept + var_resid, 1e-8))
+    non_int_ests = [abs(e) for t, e in zip(terms_clean, ests) if t.lower() != "intercept" and math.isfinite(e)]
+    obs_d_cluster = (max(non_int_ests) / total_sd) if non_int_ests else 0.5
+    mean_m = max(2, int(round(n_used / max(n_clusters, 1))))
+    mixed_bridge = DesignBridgeSpec(
+        test_family="cluster_rct",
+        total_n=n_used,
+        effect_size=round(min(max(obs_d_cluster, 0.10), 2.5), 3),
+        effect_label=f"Observed ICC = {icc:.3f}, m ≈ {mean_m}",
+        extra_params={"icc": round(min(max(icc, 0.0), 0.90), 3), "cluster_size": mean_m},
+    )
     return AnalysisResult(
         analysis_type="mixed_lm",
         analysis_label="Linear Mixed-Effects Model (MixedLM)",
@@ -907,6 +1050,12 @@ def run_mixed_lm(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         notes=notes,
         narrative=narrative,
         plot_data=_coef_plot_data(f"MixedLM Fixed Effects: {req.outcome}", terms_clean, ests, lows, highs),
+        diagnostic_plot_data=_regression_diag_plot(
+            f"MixedLM Residual Diagnostics: {req.outcome}",
+            np.asarray(fit.fittedvalues, dtype=float),
+            np.asarray(fit.resid, dtype=float),
+        ),
+        design_bridge=mixed_bridge,
     )
 
 
@@ -927,7 +1076,7 @@ def run_robust_lm(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         "hampel": ("Hampel's 17A", sm.robust.norms.Hampel()),
     }
     norm_label, m_norm = norm_map[req.robust_norm]
-    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions)
+    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions, req.reference_levels)
     formula = f"{q(req.outcome)} ~ {rhs}"
 
     fit = smf.rlm(formula, data=sub, M=m_norm).fit()
@@ -1001,7 +1150,7 @@ def run_quantile_reg(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     sub = sub.dropna()
     n_used = len(sub)
 
-    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions)
+    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions, req.reference_levels)
     formula = f"{q(req.outcome)} ~ {rhs}"
     mod = smf.quantreg(formula, data=sub)
 
@@ -1076,7 +1225,7 @@ def run_wls(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
     sub = sub.dropna()
     n_used = len(sub)
 
-    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions)
+    rhs = build_treatment_rhs(sub, req.predictors, req.categorical_predictors, req.include_interactions, req.reference_levels)
     formula = f"{q(req.outcome)} ~ {rhs}"
 
     if req.weight_var:
@@ -1140,6 +1289,11 @@ def run_wls(ds: StoredDataset, req: AnalyzeRequest) -> AnalysisResult:
         tables=tables,
         narrative=narrative,
         plot_data=_coef_plot_data(f"WLS Coefficient Estimates: {req.outcome}", terms_clean, ests, lows, highs),
+        diagnostic_plot_data=_regression_diag_plot(
+            f"WLS Residual Diagnostics: {req.outcome}",
+            np.asarray(fit.fittedvalues, dtype=float),
+            np.asarray(fit.resid, dtype=float),
+        ),
     )
 
 

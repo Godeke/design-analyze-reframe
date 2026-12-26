@@ -23,13 +23,19 @@ def test_families_endpoint():
     resp = client.get("/api/design/families")
     assert resp.status_code == 200
     data = resp.json()
-    assert len(data) == 12
+    assert len(data) == 18
     ids = {item["id"] for item in data}
     assert "t_independent" in ids
     assert "anova_rcbd" in ids
     assert "anova_rm_within" in ids
     assert "correlation_spearman" in ids
     assert "chi_square" in ids
+    assert "mann_whitney" in ids
+    assert "wilcoxon_signed" in ids
+    assert "logistic_regression" in ids
+    assert "cluster_rct" in ids
+    assert "survival_logrank" in ids
+    assert "tost_equivalence" in ids
 
 
 def test_power_bundle_and_review_exports():

@@ -179,6 +179,7 @@ def export_analysis_plot(
     req: AnalyzeRequest,
     fmt: Literal["svg", "png"] = Query("svg", alias="format"),
     dpi: int = Query(300, ge=72, le=600),
+    plot_kind: Literal["primary", "diagnostic"] = Query("primary"),
     title: str | None = Query(None),
     x_label: str | None = Query(None),
     y_label: str | None = Query(None),
@@ -191,10 +192,15 @@ def export_analysis_plot(
     try:
         ds = DATASET_STORE.get(req.dataset_id, session_id=normalize_session_id(x_dar_session))
         result = run_analysis(ds, req)
-        if not result.plot_data:
-            raise ValueError("This analysis does not produce a graphic plot.")
+        target_plot = result.diagnostic_plot_data if plot_kind == "diagnostic" else result.plot_data
+        if not target_plot:
+            raise ValueError(
+                "This analysis does not produce a diagnostic plot."
+                if plot_kind == "diagnostic"
+                else "This analysis does not produce a graphic plot."
+            )
         payload = render_analysis_plot(
-            result.plot_data,
+            target_plot,
             fmt=fmt,
             dpi=dpi,
             title=title or None,
@@ -436,5 +442,5 @@ def export_analyze_code(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {
         "language": "python",
-        "code": generate_analyze_python_script(req, ds.name, ds.source_format),
+        "code": generate_analyze_python_script(req, ds.name, ds.source_format, transforms=ds.transforms),
     }

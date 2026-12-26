@@ -229,9 +229,14 @@ class TestWilkinsonInvarianceAndEdgeCases:
 
     def test_strict_json_finiteness_across_all_models_and_power_families(self):
         """Verify every single Analyze model and Design family emits strictly finite JSON (no NaN/Inf)."""
-        # All 11 Design families
+        # All 18 Design families
         for fam in TestFamily:
-            es = 0.25 if fam != TestFamily.REGRESSION_LINEAR else 0.15
+            if fam == TestFamily.REGRESSION_LINEAR:
+                es = 0.15
+            elif fam in (TestFamily.LOGISTIC_REGRESSION, TestFamily.SURVIVAL_LOGRANK):
+                es = 2.0
+            else:
+                es = 0.25
             res = run_power_analysis(PowerRequest(test_family=fam, mode=CalculationMode.A_PRIORI, effect_size=es, target_power=0.80))
             _assert_strict_json(res.model_dump())
 
@@ -251,6 +256,8 @@ class TestWilkinsonInvarianceAndEdgeCases:
             (clin, {"analysis_type": "correlation", "var1": "baseline_score", "var2": "post_score", "corr_method": "spearman"}),
             (clin, {"analysis_type": "chi_square", "var1": "treatment", "var2": "remission"}),
             (clin, {"analysis_type": "reliability", "items": ["scale_item1", "scale_item2", "scale_item3", "scale_item4", "scale_item5"]}),
+            (clin, {"analysis_type": "efa_pca", "items": ["scale_item1", "scale_item2", "scale_item3", "scale_item4", "scale_item5"]}),
+            (clin, {"analysis_type": "survival_km", "duration_var": "followup_days", "event_var": "event_occurred", "group_var": "treatment"}),
             (clin, {"analysis_type": "ols", "outcome": "post_score", "predictors": ["baseline_score", "treatment", "age"]}),
             (clin, {"analysis_type": "anova", "outcome": "post_score", "categorical_predictors": ["treatment", "site"], "include_interactions": True}),
             (longi, {"analysis_type": "rm_anova", "outcome": "outcome", "cluster_var": "subject_id", "time_var": "time", "between_var": "group"}),
@@ -264,6 +271,7 @@ class TestWilkinsonInvarianceAndEdgeCases:
             (clin, {"analysis_type": "multinomial_logit", "outcome": "treatment", "predictors": ["post_score", "biomarker_b"]}),
             (clin, {"analysis_type": "zero_inflated", "outcome": "adverse_events", "predictors": ["treatment", "age"]}),
             (longi, {"analysis_type": "gee", "outcome": "binary_success", "cluster_var": "subject_id", "predictors": ["time", "group"], "glm_family": "binomial"}),
+            (clin, {"analysis_type": "cox_ph", "duration_var": "followup_days", "event_var": "event_occurred", "predictors": ["treatment", "age"]}),
         ]
         assert len(configs) == len(ANALYSIS_CATALOG)
         for ds_id, cfg in configs:
@@ -463,6 +471,8 @@ class TestHypothesisPowerAndAnalyzeInvariants:
             es = 0.15 + es_frac * 0.65  # [0.15, 0.80]
         elif fam == TestFamily.REGRESSION_LINEAR:
             es = 0.05 + es_frac * 0.55  # f^2 in [0.05, 0.60]
+        elif fam in (TestFamily.LOGISTIC_REGRESSION, TestFamily.SURVIVAL_LOGRANK):
+            es = 1.25 + es_frac * 2.50  # OR / HR in [1.25, 3.75]
         else:
             es = 0.18 + es_frac * 1.10  # d, f, h, w in [0.18, 1.28]
 

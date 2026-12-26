@@ -25,6 +25,12 @@ class TestFamily(str, Enum):
     REGRESSION_LINEAR = "regression_linear"
     PROPORTIONS_TWO = "proportions_two"
     CHI_SQUARE = "chi_square"
+    MANN_WHITNEY = "mann_whitney"
+    WILCOXON_SIGNED = "wilcoxon_signed"
+    LOGISTIC_REGRESSION = "logistic_regression"
+    CLUSTER_RCT = "cluster_rct"
+    SURVIVAL_LOGRANK = "survival_logrank"
+    TOST_EQUIVALENCE = "tost_equivalence"
 
 
 class CalculationMode(str, Enum):
@@ -118,6 +124,36 @@ class PowerRequest(BaseModel):
         le=200,
         description="Number of tested predictors (defaults to num_predictors for overall R^2)",
     )
+    base_prob: float = Field(
+        default=0.25,
+        gt=0.01,
+        lt=0.99,
+        description="Baseline event probability p0 at predictor mean (logistic regression)",
+    )
+    r_sq_other: float = Field(
+        default=0.0,
+        ge=0.0,
+        lt=0.95,
+        description="R^2 of focal predictor with other covariates (logistic regression VIF adjustment)",
+    )
+    cluster_size: int = Field(
+        default=10,
+        ge=2,
+        le=500,
+        description="Average number of participants per cluster (Cluster RCT / MixedLM)",
+    )
+    icc: float = Field(
+        default=0.05,
+        ge=0.0,
+        lt=0.95,
+        description="Intraclass correlation coefficient (Cluster RCT / MixedLM)",
+    )
+    event_prob: float = Field(
+        default=0.70,
+        gt=0.05,
+        le=1.0,
+        description="Expected proportion of participants experiencing the event during follow-up (Survival Log-Rank)",
+    )
 
     # Optional study planning additions
     attrition_rate: float = Field(
@@ -156,6 +192,10 @@ class PowerRequest(BaseModel):
         if self.test_family in (TestFamily.CORRELATION_PEARSON, TestFamily.CORRELATION_SPEARMAN) and self.effect_size is not None:
             if not (0.0 < self.effect_size < 1.0):
                 raise ValueError("Correlation effect_size must be strictly between 0 and 1.")
+
+        if self.test_family in (TestFamily.LOGISTIC_REGRESSION, TestFamily.SURVIVAL_LOGRANK) and self.effect_size is not None:
+            if abs(self.effect_size - 1.0) < 1e-6:
+                raise ValueError("Odds Ratio / Hazard Ratio effect_size must differ from 1.0 (null effect).")
 
         if self.test_family in (TestFamily.ANOVA_ONE_WAY, TestFamily.ANOVA_RCBD) and self.num_groups < 2:
             raise ValueError("ANOVA requires at least 2 treatment groups.")

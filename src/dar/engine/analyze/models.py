@@ -23,6 +23,35 @@ class VariableInfo(BaseModel):
     value_labels: dict[str, str] = Field(default_factory=dict)
 
 
+class DataTransform(BaseModel):
+    """A single non-destructive, reversible Data Preparation step."""
+
+    op: Literal["filter", "compute", "missing_values", "recode"]
+    column: str | None = None
+    columns: list[str] = Field(default_factory=list)
+    operator: Literal["==", "!=", ">", ">=", "<", "<=", "in", "not_in", "notna", "isna"] | None = None
+    value: Any = None
+    values: list[Any] = Field(default_factory=list)
+    new_column: str | None = None
+    formula_kind: Literal[
+        "mean_score",
+        "sum_score",
+        "reverse_code",
+        "log1p",
+        "log",
+        "sqrt",
+        "zscore",
+        "center",
+        "diff",
+        "ratio",
+    ] | None = None
+    scale_min: float | None = None
+    scale_max: float | None = None
+    mapping: dict[str, str] = Field(default_factory=dict)
+    default_value: str | None = None
+    description: str = ""
+
+
 class DatasetSummary(BaseModel):
     """Summary metadata & preview returned when loading or inspecting a dataset."""
 
@@ -30,9 +59,11 @@ class DatasetSummary(BaseModel):
     name: str
     source_format: str
     n_rows: int
+    raw_n_rows: int = 0
     n_cols: int
     variables: list[VariableInfo]
     preview_rows: list[dict[str, Any]] = Field(default_factory=list)
+    transforms: list[DataTransform] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
 
 
@@ -83,6 +114,7 @@ class AnalysisResult(BaseModel):
     notes: list[str] = Field(default_factory=list)
     narrative: str = ""
     plot_data: dict[str, Any] | None = None
+    diagnostic_plot_data: dict[str, Any] | None = None
     design_bridge: DesignBridgeSpec | None = None
 
 
@@ -100,6 +132,7 @@ class AnalyzeRequest(BaseModel):
     group_level_2: str | None = None
     predictors: list[str] = Field(default_factory=list)
     categorical_predictors: list[str] = Field(default_factory=list)
+    reference_levels: dict[str, str] = Field(default_factory=dict)
     blocking_factors: list[str] = Field(default_factory=list)
     covariates: list[str] = Field(default_factory=list)
     var1: str | None = None
@@ -146,3 +179,10 @@ class AnalyzeRequest(BaseModel):
     ordinal_link: Literal["logit", "probit"] = "logit"
     zero_inflated_dist: Literal["poisson", "negative_binomial"] = "poisson"
     gee_cov_struct: Literal["exchangeable", "independence", "ar1"] = "exchangeable"
+
+    # Psychometrics (EFA / PCA) & Survival options
+    extraction: Literal["pca", "efa"] = "pca"
+    rotation: Literal["varimax", "none"] = "varimax"
+    n_factors: int | None = Field(default=None, ge=1, le=20)
+    duration_var: str | None = None
+    event_var: str | None = None

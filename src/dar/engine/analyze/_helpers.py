@@ -208,12 +208,29 @@ def build_treatment_rhs(
     predictors: list[str],
     categorical_predictors: list[str],
     include_interactions: bool = False,
+    reference_levels: dict[str, str] | None = None,
 ) -> str:
-    """Treatment-coded formula RHS (intuitive reference-level regression coefficients)."""
+    """Treatment-coded formula RHS with optional user-selected reference categories."""
+    refs = reference_levels or {}
     terms: list[str] = []
     for col in predictors:
         if is_categorical_col(df, col, categorical_predictors):
-            terms.append(f"C({q(col)})")
+            ref = refs.get(col)
+            if ref is not None and str(ref).strip() != "":
+                # Match numeric vs string reference literal to column dtype
+                ser = df[col].dropna()
+                ref_expr: str
+                if pd.api.types.is_numeric_dtype(ser):
+                    try:
+                        fval = float(ref)
+                        ref_expr = str(int(fval)) if (pd.api.types.is_integer_dtype(ser) and fval.is_integer()) else repr(fval)
+                    except (TypeError, ValueError):
+                        ref_expr = repr(str(ref))
+                else:
+                    ref_expr = repr(str(ref))
+                terms.append(f"C({q(col)}, Treatment(reference={ref_expr}))")
+            else:
+                terms.append(f"C({q(col)})")
         else:
             terms.append(q(col))
     if not terms:
@@ -227,8 +244,10 @@ def build_treatment_rhs(
 
 
 def clean_term_name(raw: str) -> str:
-    """Prettify Patsy Q("col") and C(Q("col"), Sum)[S.Level] labels for APA tables."""
-    s = raw
+    """Prettify Patsy Q("col") and C(Q("col"), Sum/Treatment(...))[T.Level] labels for APA tables."""
+    import re
+
+    s = re.sub(r',\s*Treatment\(reference=[^)]+\)\)', ')', raw)
     s = s.replace('C(Q("', "").replace('"), Sum)', "").replace('"))', "").replace('")', "")
     s = s.replace('Q("', "")
     s = s.replace("[T.", " [").replace("[S.", " [")

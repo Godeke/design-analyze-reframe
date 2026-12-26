@@ -287,6 +287,73 @@ def render_analysis_plot(
         plt.close(fig)
         return buf.getvalue()
 
+    if ptype == "regression_diagnostics":
+        from scipy import stats as sp_stats
+
+        fitted = np.asarray(plot_data.get("fitted", []), dtype=float)
+        resid = np.asarray(plot_data.get("resid", []), dtype=float)
+        std_resid = np.asarray(plot_data.get("std_resid", []), dtype=float)
+        influential = set(plot_data.get("influential_idx", []))
+
+        fig_w = float(np.clip(width, 5.0, 14.0)) if width else 8.6
+        fig_h = float(np.clip(height, 3.0, 10.0)) if height else 4.0
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(fig_w, fig_h), dpi=dpi if fmt == "png" else 120)
+        fig.patch.set_facecolor("white")
+
+        # Panel A: Residuals vs. Fitted
+        ax1.set_facecolor("white")
+        ax1.axhline(0.0, color="#64748B", linestyle="--", linewidth=1.1, zorder=2)
+        if len(fitted) > 0:
+            norm_mask = np.array([i not in influential for i in range(len(fitted))], dtype=bool)
+            if np.any(norm_mask):
+                ax1.scatter(fitted[norm_mask], resid[norm_mask], color=primary_color, alpha=0.62, edgecolor="white", linewidth=0.4, s=30, zorder=3)
+            if np.any(~norm_mask):
+                ax1.scatter(fitted[~norm_mask], resid[~norm_mask], color=accent_color, alpha=0.9, edgecolor="white", linewidth=0.6, s=46, label="High Cook's D", zorder=5)
+                ax1.legend(frameon=True, facecolor="white", edgecolor="#E2E8F0", fontsize=8)
+            # Binned smooth trend line
+            if len(fitted) >= 12:
+                order = np.argsort(fitted)
+                n_bins = min(8, max(3, len(fitted) // 10))
+                chunks = np.array_split(order, n_bins)
+                bx = [float(np.mean(fitted[c])) for c in chunks if len(c)]
+                by = [float(np.median(resid[c])) for c in chunks if len(c)]
+                ax1.plot(bx, by, color=accent_color, linewidth=1.6, alpha=0.85, zorder=4)
+        ax1.set_title("A. Residuals vs. Fitted", loc="left", fontsize=10, fontweight="bold", color="#0F172A")
+        ax1.set_xlabel(x_label or "Fitted Values", fontsize=9.2, fontweight="semibold", color="#0F172A")
+        ax1.set_ylabel(y_label or "Residuals", fontsize=9.2, fontweight="semibold", color="#0F172A")
+        ax1.grid(axis="both", linestyle="-", linewidth=0.5, color="#E2E8F0")
+
+        # Panel B: Normal Q-Q Plot
+        ax2.set_facecolor("white")
+        if len(std_resid) >= 3:
+            sr = std_resid[np.isfinite(std_resid)]
+            sr_sorted = np.sort(sr)
+            probs = (np.arange(1, len(sr_sorted) + 1) - 0.5) / len(sr_sorted)
+            theo_q = sp_stats.norm.ppf(probs)
+            ax2.scatter(theo_q, sr_sorted, color=primary_color, alpha=0.68, edgecolor="white", linewidth=0.4, s=28, zorder=3)
+            q_lo, q_hi = float(np.min(theo_q)), float(np.max(theo_q))
+            ax2.plot([q_lo, q_hi], [q_lo, q_hi], color=accent_color, linestyle="--", linewidth=1.3, zorder=4)
+        ax2.set_title("B. Normal Q–Q Plot", loc="left", fontsize=10, fontweight="bold", color="#0F172A")
+        ax2.set_xlabel("Theoretical Quantiles (Normal)", fontsize=9.2, fontweight="semibold", color="#0F172A")
+        ax2.set_ylabel("Standardized Residuals", fontsize=9.2, fontweight="semibold", color="#0F172A")
+        ax2.grid(axis="both", linestyle="-", linewidth=0.5, color="#E2E8F0")
+
+        for ax_sub in (ax1, ax2):
+            ax_sub.spines["top"].set_visible(False)
+            ax_sub.spines["right"].set_visible(False)
+            ax_sub.spines["left"].set_color("#334155")
+            ax_sub.spines["bottom"].set_color("#334155")
+
+        fig.suptitle(title or plot_data.get("title", "Regression Diagnostics"), x=0.02, ha="left", fontsize=11.5, fontweight="bold", color="#0F172A", y=0.99)
+        fig.tight_layout(rect=[0, 0, 1, 0.94])
+        buf = io.BytesIO()
+        if fmt == "svg":
+            fig.savefig(buf, format="svg", bbox_inches="tight")
+        else:
+            fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight")
+        plt.close(fig)
+        return buf.getvalue()
+
     default_h = 4.4
     default_w = 7.2
     if ptype == "coefficients":
@@ -432,19 +499,163 @@ def render_analysis_plot(
 
     elif ptype == "heatmap":
         labels = plot_data.get("labels", [])
+        x_labels = plot_data.get("x_labels", labels)
+        y_labels = plot_data.get("y_labels", labels)
         mat = np.asarray(plot_data.get("matrix", []), dtype=float)
         im = ax.imshow(mat, cmap=cmap_name, vmin=-1.0, vmax=1.0, aspect="auto")
         cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
         cbar.ax.tick_params(labelsize=8.5)
-        ax.set_xticks(range(len(labels)))
-        ax.set_yticks(range(len(labels)))
-        ax.set_xticklabels(labels, rotation=32, ha="right", fontsize=8.8)
-        ax.set_yticklabels(labels, fontsize=8.8)
+        ax.set_xticks(range(len(x_labels)))
+        ax.set_yticks(range(len(y_labels)))
+        ax.set_xticklabels(x_labels, rotation=32, ha="right", fontsize=8.8)
+        ax.set_yticklabels(y_labels, fontsize=8.8)
         for i in range(mat.shape[0]):
             for j in range(mat.shape[1]):
                 val = mat[i, j]
                 txt_color = "white" if abs(val) > 0.55 and palette != "grayscale" else ("white" if palette == "grayscale" and val > 0.4 else "#0F172A")
                 ax.text(j, i, f"{val:.2f}", ha="center", va="center", color=txt_color, fontsize=8.3, fontweight="semibold")
+
+    elif ptype == "interaction_plot":
+        x_levels = plot_data.get("x_levels", [])
+        series_list = plot_data.get("series", [])
+        xs = np.arange(len(x_levels), dtype=float)
+        n_ser = max(len(series_list), 1)
+        markers = ["o", "s", "^", "D", "v", "P"]
+        for s_idx, ser in enumerate(series_list):
+            dodge = (s_idx - (n_ser - 1) / 2.0) * 0.06
+            color = series_colors[s_idx % len(series_colors)]
+            means = ser.get("means", [])
+            ci_lo = ser.get("ci_low", means)
+            ci_hi = ser.get("ci_high", means)
+            yerr_lo = [max(0.0, m - lo) for m, lo in zip(means, ci_lo)]
+            yerr_hi = [max(0.0, hi - m) for m, hi in zip(means, ci_hi)]
+            ax.errorbar(
+                xs + dodge,
+                means,
+                yerr=[yerr_lo, yerr_hi],
+                fmt=f"-{markers[s_idx % len(markers)]}",
+                color=color,
+                linewidth=2.0,
+                elinewidth=1.4,
+                capsize=4.5,
+                markersize=7,
+                label=ser.get("name", f"Level {s_idx + 1}"),
+                zorder=4,
+            )
+        ax.set_xticks(xs)
+        ax.set_xticklabels(x_levels, fontsize=9.2)
+        ax.set_xlabel(x_label or plot_data.get("x_label", ""), fontsize=10, fontweight="semibold", color="#0F172A")
+        ax.set_ylabel(y_label or plot_data.get("y_label", "Mean (± 95% CI)"), fontsize=10, fontweight="semibold", color="#0F172A")
+        ax.grid(axis="y", linestyle="-", linewidth=0.5, color="#E2E8F0")
+        ax.legend(title=plot_data.get("legend_title", ""), frameon=True, facecolor="white", edgecolor="#E2E8F0", fontsize=8.5, title_fontsize=8.5)
+
+    elif ptype == "raincloud":
+        from scipy import stats as sp_stats
+
+        groups = plot_data.get("groups", [])
+        rng = np.random.default_rng(7)
+        positions = np.arange(len(groups), dtype=float)
+        labels = []
+        for idx, grp in enumerate(groups):
+            vals = np.asarray(grp.get("values", []), dtype=float)
+            vals = vals[np.isfinite(vals)]
+            color = series_colors[idx % len(series_colors)]
+            labels.append(f"{grp['label']}\n(n={grp.get('n', len(vals))})")
+            if len(vals) == 0:
+                continue
+            # Jittered raw data points (left of center)
+            jitter = rng.uniform(-0.24, -0.07, size=len(vals))
+            ax.scatter(
+                positions[idx] + jitter,
+                vals,
+                color=color,
+                alpha=0.45,
+                s=22,
+                edgecolor="none",
+                zorder=3,
+            )
+            # Half-violin KDE (right of center)
+            if len(vals) >= 4 and float(np.std(vals)) > 0:
+                try:
+                    kde = sp_stats.gaussian_kde(vals)
+                    y_grid = np.linspace(float(np.min(vals)), float(np.max(vals)), 80)
+                    dens = kde(y_grid)
+                    if np.max(dens) > 0:
+                        dens_scaled = dens / float(np.max(dens)) * 0.34
+                        ax.fill_betweenx(
+                            y_grid,
+                            positions[idx] + 0.04,
+                            positions[idx] + 0.04 + dens_scaled,
+                            color=color,
+                            alpha=0.28,
+                            edgecolor=color,
+                            linewidth=1.1,
+                            zorder=2,
+                        )
+                except Exception:
+                    pass
+            # Compact boxplot at center
+            bp = ax.boxplot(
+                [vals],
+                positions=[positions[idx]],
+                widths=0.11,
+                patch_artist=True,
+                showfliers=False,
+                zorder=4,
+            )
+            for patch in bp["boxes"]:
+                patch.set_facecolor("white")
+                patch.set_edgecolor(color)
+                patch.set_linewidth(1.4)
+            for med in bp["medians"]:
+                med.set_color(accent_color)
+                med.set_linewidth(2.0)
+            for whisk in bp["whiskers"] + bp["caps"]:
+                whisk.set_color("#334155")
+                whisk.set_linewidth(1.1)
+        ax.set_xticks(positions)
+        ax.set_xticklabels(labels, fontsize=9.0, rotation=12 if len(labels) > 4 else 0)
+        if x_label:
+            ax.set_xlabel(x_label, fontsize=10, fontweight="semibold", color="#0F172A")
+        ax.set_ylabel(y_label or plot_data.get("y_label", "Value"), fontsize=10, fontweight="semibold", color="#0F172A")
+        ax.grid(axis="y", linestyle="-", linewidth=0.5, color="#E2E8F0")
+
+    elif ptype == "scree":
+        eigs = plot_data.get("eigenvalues", [])
+        xs = list(range(1, len(eigs) + 1))
+        ax.plot(xs, eigs, marker="o", color=primary_color, linewidth=2.2, markersize=7, zorder=4)
+        ax.axhline(1.0, color=accent_color, linestyle="--", linewidth=1.2, label="Kaiser Criterion (λ = 1.0)", zorder=2)
+        for x_i, ev in zip(xs, eigs):
+            ax.text(x_i, ev + 0.08, f"{ev:.2f}", ha="center", va="bottom", fontsize=8.3, color="#0F172A")
+        ax.set_xticks(xs)
+        ax.set_xlabel(x_label or "Component / Factor Number", fontsize=10, fontweight="semibold", color="#0F172A")
+        ax.set_ylabel(y_label or "Eigenvalue (λ)", fontsize=10, fontweight="semibold", color="#0F172A")
+        ax.set_ylim(0, max(max(eigs, default=1.0) * 1.18, 1.3))
+        ax.grid(axis="both", linestyle="-", linewidth=0.5, color="#E2E8F0")
+        ax.legend(frameon=True, facecolor="white", edgecolor="#E2E8F0", fontsize=8.5)
+
+    elif ptype == "km_curve":
+        curves = plot_data.get("curves", [])
+        for idx, c in enumerate(curves):
+            color = series_colors[idx % len(series_colors)]
+            ts = c.get("times", [])
+            surv = c.get("survival", [])
+            ci_lo = c.get("ci_low", [])
+            ci_hi = c.get("ci_high", [])
+            if not ts:
+                continue
+            ax.step(ts, surv, where="post", color=color, linewidth=2.1, label=c.get("label", f"Group {idx + 1}"), zorder=4)
+            if len(ci_lo) == len(ts) and len(ci_hi) == len(ts):
+                ax.fill_between(ts, ci_lo, ci_hi, step="post", color=color, alpha=0.14, zorder=2)
+            cens_t = c.get("censored_times", [])
+            cens_s = c.get("censored_surv", [])
+            if cens_t and cens_s:
+                ax.scatter(cens_t, cens_s, marker="+", color=color, s=42, linewidths=1.3, zorder=5)
+        ax.set_ylim(0.0, 1.05)
+        ax.set_xlabel(x_label or plot_data.get("x_label", "Time"), fontsize=10, fontweight="semibold", color="#0F172A")
+        ax.set_ylabel(y_label or "Survival Probability S(t)", fontsize=10, fontweight="semibold", color="#0F172A")
+        ax.grid(axis="both", linestyle="-", linewidth=0.5, color="#E2E8F0")
+        ax.legend(frameon=True, facecolor="white", edgecolor="#E2E8F0", fontsize=8.5, loc="lower left")
 
     if ptype != "heatmap":
         ax.spines["top"].set_visible(False)

@@ -106,6 +106,9 @@ export async function initPowerWorkbench(onResultUpdated, onPinToReview = null) 
     anovaRm: document.getElementById("params-anova-rm"),
     regression: document.getElementById("params-regression"),
     chiSquare: document.getElementById("params-chi-square"),
+    logistic: document.getElementById("params-logistic"),
+    clusterRct: document.getElementById("params-cluster-rct"),
+    survival: document.getElementById("params-survival"),
   };
 
   let debounceTimer = null;
@@ -143,8 +146,8 @@ export async function initPowerWorkbench(onResultUpdated, onPinToReview = null) 
       esInput.value = meta.benchmarks.Medium;
     }
 
-    Object.values(subpanels).forEach((p) => p.classList.add("hidden"));
-    if (famId === "t_independent" || famId === "proportions_two") {
+    Object.values(subpanels).forEach((p) => p?.classList.add("hidden"));
+    if (["t_independent", "proportions_two", "mann_whitney", "tost_equivalence"].includes(famId)) {
       subpanels.allocation.classList.remove("hidden");
     } else if (famId === "anova_one_way") {
       subpanels.anovaOneWay.classList.remove("hidden");
@@ -158,6 +161,14 @@ export async function initPowerWorkbench(onResultUpdated, onPinToReview = null) 
       subpanels.regression.classList.remove("hidden");
     } else if (famId === "chi_square") {
       subpanels.chiSquare.classList.remove("hidden");
+    } else if (famId === "logistic_regression") {
+      subpanels.logistic?.classList.remove("hidden");
+    } else if (famId === "cluster_rct") {
+      subpanels.allocation.classList.remove("hidden");
+      subpanels.clusterRct?.classList.remove("hidden");
+    } else if (famId === "survival_logrank") {
+      subpanels.allocation.classList.remove("hidden");
+      subpanels.survival?.classList.remove("hidden");
     }
   }
 
@@ -183,7 +194,7 @@ export async function initPowerWorkbench(onResultUpdated, onPinToReview = null) 
       payload.total_n = parseInt(totalNInput.value, 10);
     }
 
-    if (famId === "t_independent" || famId === "proportions_two") {
+    if (["t_independent", "proportions_two", "mann_whitney", "tost_equivalence"].includes(famId)) {
       payload.allocation_ratio = parseFloat(document.getElementById("allocation_ratio").value);
     } else if (famId === "anova_one_way") {
       payload.num_groups = parseInt(document.getElementById("anova_groups").value, 10);
@@ -203,6 +214,16 @@ export async function initPowerWorkbench(onResultUpdated, onPinToReview = null) 
       payload.tested_predictors = parseInt(document.getElementById("tested_predictors").value, 10);
     } else if (famId === "chi_square") {
       payload.numerator_df = parseInt(document.getElementById("chi_df").value, 10);
+    } else if (famId === "logistic_regression") {
+      payload.base_prob = parseFloat(document.getElementById("log_base_prob").value);
+      payload.r_sq_other = parseFloat(document.getElementById("log_r2_other").value);
+    } else if (famId === "cluster_rct") {
+      payload.allocation_ratio = parseFloat(document.getElementById("allocation_ratio").value);
+      payload.cluster_size = parseInt(document.getElementById("cl_size").value, 10);
+      payload.icc = parseFloat(document.getElementById("cl_icc").value);
+    } else if (famId === "survival_logrank") {
+      payload.allocation_ratio = parseFloat(document.getElementById("allocation_ratio").value);
+      payload.event_prob = parseFloat(document.getElementById("surv_event_prob").value);
     }
     return payload;
   }
@@ -596,6 +617,11 @@ export async function initPowerWorkbench(onResultUpdated, onPinToReview = null) 
       }
       if (ex.num_predictors !== undefined) document.getElementById("num_predictors").value = ex.num_predictors;
       if (ex.tested_predictors !== undefined) document.getElementById("tested_predictors").value = ex.tested_predictors;
+      if (ex.base_prob !== undefined) document.getElementById("log_base_prob").value = ex.base_prob;
+      if (ex.r_sq_other !== undefined) document.getElementById("log_r2_other").value = ex.r_sq_other;
+      if (ex.cluster_size !== undefined) document.getElementById("cl_size").value = ex.cluster_size;
+      if (ex.icc !== undefined) document.getElementById("cl_icc").value = ex.icc;
+      if (ex.event_prob !== undefined) document.getElementById("surv_event_prob").value = ex.event_prob;
       runCalculation();
     },
   };

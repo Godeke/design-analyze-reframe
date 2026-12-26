@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 import pyreadstat
 
-from dar.engine.analyze.models import DatasetSummary, VariableInfo
+from dar.engine.analyze.models import DatasetSummary, DataTransform, VariableInfo
 
 SUPPORTED_EXTENSIONS = {
     ".csv": "csv",
@@ -39,6 +39,12 @@ class StoredDataset:
     value_labels: dict[str, dict[str, str]] = field(default_factory=dict)
     variable_measures: dict[str, str] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    raw_df: pd.DataFrame | None = None
+    transforms: list[DataTransform] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.raw_df is None:
+            self.raw_df = self.df.copy()
 
 
 _SESSION_RE = re.compile(r"[^A-Za-z0-9._-]")
@@ -206,9 +212,11 @@ def summarize_dataset(ds: StoredDataset, preview_limit: int = 12) -> DatasetSumm
         name=ds.name,
         source_format=ds.source_format,
         n_rows=int(len(df)),
+        raw_n_rows=int(len(ds.raw_df)) if ds.raw_df is not None else int(len(df)),
         n_cols=int(len(df.columns)),
         variables=variables,
         preview_rows=preview_rows,
+        transforms=list(ds.transforms),
         notes=ds.notes,
     )
 
@@ -364,6 +372,13 @@ def build_sample_dataset(sample_id: str) -> StoredDataset:
             raw = np.clip(np.round(latent_sat + rng.normal(0, 0.55, n)), 1, 5).astype(int)
             items[f"scale_item{j}"] = raw
 
+        # Time-to-event survival follow-up (days) & event indicator (0=Censored, 1=Event)
+        haz_rate = 0.008 * np.exp(-0.55 * (arms == "Drug_Low") - 0.95 * (arms == "Drug_High") + 0.02 * (age - 48))
+        true_time = rng.exponential(1.0 / haz_rate)
+        censor_time = rng.uniform(90, 365, n)
+        followup_days = np.round(np.minimum(true_time, censor_time), 1)
+        event_occurred = (true_time <= censor_time).astype(int)
+
         df = pd.DataFrame(
             {
                 "subject_id": [f"S{i:03d}" for i in range(1, n + 1)],
@@ -378,6 +393,8 @@ def build_sample_dataset(sample_id: str) -> StoredDataset:
                 "improvement_ordinal": severity_rating,
                 "adverse_events": adverse_events,
                 "healthcare_cost": healthcare_cost,
+                "followup_days": followup_days,
+                "event_occurred": event_occurred,
                 **items,
             }
         )
@@ -396,9 +413,12 @@ def build_sample_dataset(sample_id: str) -> StoredDataset:
                 "improvement_ordinal": "Clinician Global Improvement (1-5)",
                 "adverse_events": "Count of Adverse Events (Zero-Inflated)",
                 "healthcare_cost": "90-Day Healthcare Cost USD (Tweedie/Gamma)",
+                "followup_days": "Follow-Up Time to Event / Censoring (Days)",
+                "event_occurred": "Clinical Event Indicator (0=Censored, 1=Event)",
             },
             value_labels={
                 "remission": {"0": "No Remission", "1": "Remission"},
+                "event_occurred": {"0": "Censored", "1": "Event"},
                 "improvement_ordinal": {
                     "1": "Worse",
                     "2": "No Change",
